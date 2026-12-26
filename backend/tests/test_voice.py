@@ -243,3 +243,115 @@ def test_voice_api_endpoints_and_fallbacks(tmp_path: Path, monkeypatch: pytest.M
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
+
+
+def test_cover_voice_answer_endpoint_mocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests /api/worker/cover/{token}/voice-answer: plan gate, yes/no/unclear, and repeat-back."""
+    db_file = tmp_path / "voice_answer.db"
+    url = f"sqlite:///{db_file.as_posix()}"
+    monkeypatch.setenv("SUPERVISOR_PIN", "4321")
+    monkeypatch.setenv("SESSION_SECRET", "voice-answer-test-secret-123456")
+    monkeypatch.setenv("SARVAM_API_KEY", "mock-key")
+
+    engine = make_engine(url)
+    Base.metadata.create_all(engine)
+    factory = make_session_factory(engine)
+    with factory() as db:
+        seed_demo_data(db, base_today=today_ist())
+        db.commit()
+
+    def _override_db():
+        db = factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+    try:
+        headers = {"Authorization": f"Bearer {client.post('/api/supervisor/login', json={'pin': '4321'}).json()['token']}"}
+        workers = client.get("/api/supervisor/workers", headers=headers).json()
+        ravi = next(w for w in workers if w["name"] == "Ravi")
+        demo_day = demo_date_for(today_ist()).isoformat()
+
+        ab = client.post(
+            "/api/supervisor/absences",
+            json={"worker_id": ravi["id"], "date": demo_day, "shift_id": "morning"},
+            headers=headers,
+        ).json()
+        token_before = ab["active_plan_requests"][0]["token"] if "token" in ab["active_plan_requests"][0] else None
+
+        # Approve plan so cover link becomes active
+        ap = client.post(f"/api/supervisor/absences/{ab['id']}/approve-plan", headers=headers).json()["absence"]
+        cover_token = ap["active_plan_requests"][0]["cover_link"].rsplit("/", 1)[-1]
+        assert token_before is None  # Cover link/token hidden before approval
+
+        from backend.app.sarvam import TranscriptResult
+
+        monkeypatch.setattr("backend.app.routers.voice.synthesize_speech", lambda *_a, **_kw: b"MP3_REPEAT")
+
+        # 1. YES answer
+        monkeypatch.setattr(
+            "backend.app.routers.voice.transcribe_audio",
+            lambda **_kw: TranscriptResult("ஆமாம், நான் வருகிறேன்", "ta-IN", "r1"),
+        )
+        monkeypatch.setattr("backend.app.routers.voice._classify_yes_no_strict", lambda _t: "yes")
+        res_yes = client.post(
+            f"/api/worker/cover/{cover_token}/voice-answer",
+            files={"file": ("ans.webm", b"AUDIO", "audio/webm")},
+        )
+        assert res_yes.status_code == 200
+        assert res_yes.json()["answer"] == "yes"
+        assert res_yes.json()["repeat_back_audio_b64"] is not None
+
+        # 2. NO answer
+        monkeypatch.setattr("backend.app.routers.voice._classify_yes_no_strict", lambda _t: "no")
+        res_no = client.post(
+            f"/api/worker/cover/{cover_token}/voice-answer",
+            files={"file": ("ans.webm", b"AUDIO", "audio/webm")},
+        )
+        assert res_no.status_code == 200 and res_no.json()["answer"] == "no"
+
+        # 3. UNCLEAR answer (never treated as yes; request stays pending!)
+        monkeypatch.setattr("backend.app.routers.voice._classify_yes_no_strict", lambda _t: "unclear")
+        res_unclear = client.post(
+            f"/api/worker/cover/{cover_token}/voice-answer",
+            files={"file": ("ans.webm", b"AUDIO", "audio/webm")},
+        )
+        assert res_unclear.status_code == 200 and res_unclear.json()["answer"] == "unclear"
+        assert client.get(f"/api/worker/cover/{cover_token}").json()["status"] == "pending"
+
+        # 4. Revoked cover link -> 410
+        req_id = ap["active_plan_requests"][0]["id"]
+        client.post(f"/api/supervisor/cover-requests/{req_id}/revoke", headers=headers)
+        res_rev = client.post(
+            f"/api/worker/cover/{cover_token}/voice-answer",
+            files={"file": ("ans.webm", b"AUDIO", "audio/webm")},
+        )
+        assert res_rev.status_code == 410
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+def test_classify_yes_no_strict_invalid_output_returns_unclear(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.app.routers.voice import _classify_yes_no_strict
+
+    monkeypatch.setenv("SARVAM_API_KEY", "mock-key")
+
+    class FakeClient:
+        def __init__(self, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def post(self, *_a, **_kw):
+            return httpx.Response(200, json={"choices": [{"message": {"content": '{"answer": "maybe"}'}}]})
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    assert _classify_yes_no_strict("maybe later") == "unclear"
