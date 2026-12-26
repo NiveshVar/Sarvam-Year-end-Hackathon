@@ -80,6 +80,7 @@ class AppConfig:
     app_env: str
     database_url: str
     supervisor_pin: str
+    demo_worker_pin: str
     session_secret: str
     public_base_url: str
     pin_max_attempts: int
@@ -125,6 +126,7 @@ def get_config() -> AppConfig:
         app_env=app_env,
         database_url=os.getenv("DATABASE_URL", f"sqlite:///{(REPO_ROOT / 'data' / 'shift_fixer.db').as_posix()}"),
         supervisor_pin=os.getenv("SUPERVISOR_PIN", "1234"),
+        demo_worker_pin=os.getenv("DEMO_WORKER_PIN", "2468"),
         session_secret=os.getenv("SESSION_SECRET", "dev-only-change-in-env"),
         public_base_url=raw_base.rstrip("/"),
         pin_max_attempts=int(os.getenv("PIN_MAX_ATTEMPTS", "5")),

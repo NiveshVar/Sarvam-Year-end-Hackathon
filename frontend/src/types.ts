@@ -129,6 +129,8 @@ export interface CoverRequestDTO {
   confirmed_on_supervisor_device: boolean;
   confirmed_via_call?: boolean;
   confirmed_via_voice_screen?: boolean;
+  reply_transcript?: string | null;
+  reply_audio_url?: string | null;
   plan_approved_at?: string | null;
   latest_call?: {
     id: number;

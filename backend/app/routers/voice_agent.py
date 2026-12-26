@@ -28,7 +28,7 @@ from backend.app.voice_agent import (
     initiate_cover_call,
     parse_webhook_answer,
 )
-from backend.app.workflow import WorkflowError, respond_to_cover_request, write_audit
+from backend.app.workflow import OPEN_COVER_STATUSES, WorkflowError, respond_to_cover_request, write_audit
 
 router = APIRouter(tags=["voice-agent"])
 
@@ -51,9 +51,7 @@ def call_worker_for_cover(
     req = db.get(CoverRequest, request_id)
     if req is None:
         raise HTTPException(status_code=404, detail={"code": "cover_request_not_found"})
-    if req.status == CoverRequestStatus.PROPOSED.value:
-        raise HTTPException(status_code=400, detail={"code": "plan_not_approved"})
-    if req.status != CoverRequestStatus.PENDING.value:
+    if req.status not in OPEN_COVER_STATUSES:
         raise HTTPException(status_code=400, detail={"code": "cover_request_not_pending"})
 
     absence = db.get(Absence, req.absence_id)
@@ -177,7 +175,6 @@ async def voice_agent_webhook(
     )
 
     changed = False
-    auto_confirmed = False
     if answer in {"yes", "no"}:
         decision = "accept" if answer == "yes" else "decline"
         try:
@@ -191,9 +188,8 @@ async def voice_agent_webhook(
                 now=now,
             )
             changed = outcome.changed
-            auto_confirmed = outcome.auto_confirmed
         except WorkflowError:
             changed = False
 
     db.commit()
-    return {"ok": True, "changed": changed, "auto_confirmed": auto_confirmed, "status": raw_status, "answer": answer}
+    return {"ok": True, "changed": changed, "status": raw_status, "answer": answer}

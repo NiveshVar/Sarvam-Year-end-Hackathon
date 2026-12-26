@@ -5,6 +5,54 @@ import { StatusBadge, absenceStatusTone, coverStatusTone } from '../../component
 import { useI18n } from '../../i18n/I18nProvider';
 import type { AbsenceDetailDTO, CoverRequestDTO } from '../../types';
 
+const AuthAudio: React.FC<{ url: string }> = ({ url }) => {
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    let created: string | null = null;
+    const token = getToken();
+    fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!cancelled && blob) {
+          created = URL.createObjectURL(blob);
+          setBlobUrl(created);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [url]);
+  if (!blobUrl) return null;
+  return <audio controls src={blobUrl} className="w-full" />;
+};
+
+function progressIndexForStatus(status: string): number {
+  switch (status) {
+    case 'requested':
+    case 'reported':
+    case 'needs_clarification':
+      return 0;
+    case 'leave_approved':
+    case 'planning':
+    case 'awaiting_plan_approval':
+      return 1;
+    case 'calling':
+    case 'asking':
+    case 'needs_decision':
+      return 2;
+    case 'accepted':
+    case 'awaiting_approval':
+      return 3;
+    case 'confirmed':
+      return 4;
+    default:
+      return -1;
+  }
+}
+
 export const AbsenceDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { t, lang, langLabel } = useI18n();
@@ -13,7 +61,6 @@ export const AbsenceDetailPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [audioBlobUrl, setAudioBlobUrl] = useState<string | null>(null);
   const [translatedText, setTranslatedText] = useState<string | null>(null);
   const [translating, setTranslating] = useState(false);
   const [translateError, setTranslateError] = useState<string | null>(null);
@@ -24,29 +71,6 @@ export const AbsenceDetailPage: React.FC = () => {
       .then((res) => setVoiceAgentEnabled(Boolean(res.configured)))
       .catch(() => setVoiceAgentEnabled(false));
   }, []);
-
-  useEffect(() => {
-    return () => {
-      if (audioBlobUrl) URL.revokeObjectURL(audioBlobUrl);
-    };
-  }, [audioBlobUrl]);
-
-  useEffect(() => {
-    if (!detail?.audio_url) return;
-    let cancelled = false;
-    const token = getToken();
-    fetch(detail.audio_url, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
-      .then((res) => (res.ok ? res.blob() : null))
-      .then((blob) => {
-        if (!cancelled && blob) {
-          setAudioBlobUrl(URL.createObjectURL(blob));
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [detail?.audio_url]);
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -66,14 +90,12 @@ export const AbsenceDetailPage: React.FC = () => {
     void load();
   }, [load]);
 
-  // Auto-refresh every 10s so call/WhatsApp replies appear automatically
+  // Auto-refresh every 5s so worker answers appear immediately
   useEffect(() => {
     if (busy) return;
     const timer = window.setInterval(() => {
-      if (!document.hidden) {
-        void load();
-      }
-    }, 10000);
+      if (!document.hidden) void load();
+    }, 5000);
     return () => window.clearInterval(timer);
   }, [busy, load]);
 
@@ -108,131 +130,17 @@ export const AbsenceDetailPage: React.FC = () => {
     });
   };
 
-  const handleApprovePlan = async () => {
-    if (!detail) return;
+  const runAction = async (path: string, method = 'POST', body?: unknown, successMsg?: string) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await apiRequest<{ approved: boolean; absence: AbsenceDetailDTO }>(
-        `/api/supervisor/absences/${detail.id}/approve-plan`,
-        { method: 'POST' },
-      );
-      setDetail(res.absence);
-      setNotice(res.approved ? t('voice.plan_approved_notice') : t('absence.approval_conflict'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleCallWorker = async (requestId: number) => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await apiRequest<{ absence: AbsenceDetailDTO }>(
-        `/api/supervisor/cover-requests/${requestId}/call`,
-        { method: 'POST' },
-      );
-      setDetail(res.absence);
-      setNotice(t('voice.call_initiated'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDeviceRespond = async (requestId: number, decision: 'accept' | 'decline') => {
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await apiRequest<{ auto_confirmed?: boolean; absence: AbsenceDetailDTO }>(
-        `/api/supervisor/cover-requests/${requestId}/device-respond`,
-        { method: 'POST', body: JSON.stringify({ decision }) },
-      );
-      setDetail(res.absence);
-      if (res.auto_confirmed) {
-        setNotice(t('voice.auto_confirmed_notice'));
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleReplan = async () => {
-    if (!detail) return;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await apiRequest<AbsenceDetailDTO>(`/api/supervisor/absences/${detail.id}/replan`, {
-        method: 'POST',
+      const res = await apiRequest<AbsenceDetailDTO & { approved?: boolean; absence?: AbsenceDetailDTO }>(path, {
+        method,
+        body: body ? JSON.stringify(body) : undefined,
       });
-      setDetail(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleGrantLeave = async () => {
-    if (!detail) return;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await apiRequest<AbsenceDetailDTO>(`/api/supervisor/absences/${detail.id}/grant-leave`, {
-        method: 'POST',
-      });
-      setDetail(res);
-      setNotice(t('voice.leave_granted_notice'));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleCancel = async () => {
-    if (!detail) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await apiRequest<AbsenceDetailDTO>(`/api/supervisor/absences/${detail.id}/cancel`, {
-        method: 'POST',
-      });
-      setDetail(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRevoke = async (requestId: number) => {
-    setBusy(true);
-    try {
-      await apiRequest(`/api/supervisor/cover-requests/${requestId}/revoke`, { method: 'POST' });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleMarkNotified = async (requestId: number) => {
-    setBusy(true);
-    try {
-      await apiRequest(`/api/supervisor/cover-requests/${requestId}/mark-notified`, { method: 'POST' });
-      await load();
+      setDetail(res.absence ?? res);
+      if (successMsg) setNotice(successMsg);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('labels.error'));
     } finally {
@@ -252,10 +160,17 @@ export const AbsenceDetailPage: React.FC = () => {
     );
   }
 
-  const isClosed =
-    detail.status === 'confirmed' ||
-    detail.status === 'cancelled' ||
-    detail.status === 'granted_without_cover';
+  const steps = [
+    t('voice.progress_requested'),
+    t('voice.progress_approved'),
+    t('voice.progress_calling'),
+    t('voice.progress_accepted'),
+    t('voice.progress_confirmed'),
+  ];
+  const stepIdx = progressIndexForStatus(detail.status);
+  const canDecideLeave =
+    detail.status === 'requested' || detail.status === 'reported' || detail.status === 'needs_clarification';
+  const isFinalConfirmReady = detail.status === 'accepted' || detail.status === 'awaiting_approval';
 
   return (
     <div className="space-y-6">
@@ -271,6 +186,28 @@ export const AbsenceDetailPage: React.FC = () => {
         <StatusBadge label={t(`absence_statuses.${detail.status}`)} tone={absenceStatusTone(detail.status)} />
       </div>
 
+      {/* Progress bar: Requested > Leave approved > Calling > Accepted > Confirmed */}
+      {stepIdx >= 0 && (
+        <section className="card">
+          <ol className="flex flex-wrap gap-2">
+            {steps.map((label, idx) => (
+              <li
+                key={label}
+                className={`px-3 py-1.5 text-xs font-semibold rounded border ${
+                  idx < stepIdx
+                    ? 'border-ok text-ok bg-surface'
+                    : idx === stepIdx
+                      ? 'border-primary bg-primary text-white'
+                      : 'border-border text-ink/60 bg-bg'
+                }`}
+              >
+                {label}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
       {error && (
         <div role="alert" className="card border-danger text-danger text-sm">
           {error}
@@ -279,7 +216,7 @@ export const AbsenceDetailPage: React.FC = () => {
       {notice && <div className="card border-ok text-ok text-sm font-medium">{notice}</div>}
 
       {/* Core metadata */}
-      <section className="card grid grid-cols-1 md:grid-cols-4 gap-4 text-sm">
+      <section className="card grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
         <div>
           <div className="text-xs text-ink/70">{t('absence.date')}</div>
           <div className="font-semibold">{detail.date}</div>
@@ -302,8 +239,8 @@ export const AbsenceDetailPage: React.FC = () => {
       <section className="card grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-2">
           <h2 className="text-base font-semibold text-primary">{t('absence.audio_title')}</h2>
-          {audioBlobUrl ? (
-            <audio controls src={audioBlobUrl} className="w-full" />
+          {detail.audio_url ? (
+            <AuthAudio url={detail.audio_url} />
           ) : (
             <p className="text-sm text-ink/70">{t('absence.no_audio')}</p>
           )}
@@ -335,175 +272,204 @@ export const AbsenceDetailPage: React.FC = () => {
         </div>
       </section>
 
-      {/* Proposed Plan */}
+      {/* Actions & Replacements */}
       <section className="card space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-primary">{t('absence.proposed_plan')}</h2>
           <div className="flex flex-wrap gap-2">
-            {detail.status === 'awaiting_plan_approval' && (
-              <button type="button" disabled={busy} onClick={() => void handleApprovePlan()} className="btn-ok">
-                {t('voice.approve_plan_to_contact')}
-              </button>
-            )}
-            {(detail.status === 'needs_decision' || detail.status === 'unfilled') && (
+            {canDecideLeave && (
               <>
-                <button type="button" disabled={busy} onClick={() => void handleReplan()} className="btn-primary">
-                  {t('voice.find_another_worker')}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void runAction(`/api/supervisor/absences/${detail.id}/approve-leave`)}
+                  className="btn-ok"
+                >
+                  {t('voice.approve_leave')}
                 </button>
-                <button type="button" disabled={busy} onClick={() => void handleGrantLeave()} className="btn-danger">
-                  {t('voice.grant_leave_without_cover')}
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(
+                      `/api/supervisor/absences/${detail.id}/reject-leave`,
+                      'POST',
+                      undefined,
+                      t('voice.leave_rejected_notice'),
+                    )
+                  }
+                  className="btn-danger"
+                >
+                  {t('voice.reject_leave')}
                 </button>
               </>
             )}
-            {!isClosed && (
-              <button type="button" disabled={busy} onClick={() => void handleCancel()} className="btn-secondary">
-                {t('absence.cancel_absence')}
+            {isFinalConfirmReady && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(
+                    `/api/supervisor/absences/${detail.id}/final-confirm`,
+                    'POST',
+                    undefined,
+                    t('voice.final_confirmed_notice'),
+                  )
+                }
+                className="btn-ok"
+              >
+                {t('voice.final_confirm')}
+              </button>
+            )}
+            {detail.status === 'uncovered' && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void runAction(`/api/supervisor/absences/${detail.id}/approve-leave`)}
+                className="btn-secondary"
+              >
+                {t('voice.find_another_worker')}
               </button>
             )}
           </div>
         </div>
 
-        {detail.status === 'awaiting_plan_approval' && (
-          <div className="p-3 border border-warn rounded-md bg-bg text-sm text-warn font-medium">
-            {t('voice.plan_pending_supervisor')}
+        {canDecideLeave && (
+          <p className="text-sm text-ink/80">{t('voice.plan_pending_supervisor')}</p>
+        )}
+
+        {detail.status === 'uncovered' && (
+          <div className="p-4 border border-danger rounded-md text-danger font-semibold text-sm">
+            {t('voice.leave_uncovered')}
           </div>
         )}
 
-        {detail.active_plan_requests.length === 0 ? (
-          <div className="p-4 border border-danger rounded-md text-danger font-medium text-sm">
-            {t('labels.no_valid_cover')}
-          </div>
-        ) : (
+        {detail.active_plan_requests.length > 0 && (
           <div className="space-y-3">
-            {detail.active_plan_requests.map((req) => (
-              <div key={req.id} className="p-4 border border-border rounded-md bg-bg space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="space-y-1">
-                    <div className="font-semibold text-base">{describeMove(req)}</div>
-                    {req.status === 'pending' && (
-                      <div className="text-xs text-ink/70">
-                        {t('absence.expires_at', { time: new Date(req.expires_at).toLocaleString() })}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <StatusBadge label={t(`cover_statuses.${req.status}`)} tone={coverStatusTone(req.status)} />
-                    {req.confirmed_on_supervisor_device && (
-                      <StatusBadge label={t('labels.confirmed_on_supervisor_device')} tone="amber" />
-                    )}
-                    {req.confirmed_via_call && (
-                      <StatusBadge label={t('voice.confirmed_via_call')} tone="green" />
-                    )}
-                    {req.confirmed_via_voice_screen && (
-                      <StatusBadge label={t('voice.confirmed_via_voice_screen')} tone="green" />
-                    )}
-                    {req.latest_call && (
-                      <StatusBadge
-                        label={
-                          req.latest_call.answer === 'yes'
-                            ? t('voice.call_answer_yes')
-                            : req.latest_call.answer === 'no'
-                              ? t('voice.call_answer_no')
-                              : req.latest_call.answer === 'unclear'
-                                ? t('voice.call_answer_unclear')
-                                : t('voice.call_initiated')
-                        }
-                        tone={
-                          req.latest_call.answer === 'yes'
-                            ? 'green'
-                            : req.latest_call.answer === 'no'
-                              ? 'red'
-                              : 'amber'
-                        }
-                      />
-                    )}
-                  </div>
-                </div>
-
-                {!req.worker_has_smartphone && req.status === 'pending' && (
-                  <p className="text-xs text-warn font-medium">{t('absence.not_smartphone_note')}</p>
-                )}
-
-                {req.status === 'pending' && (
-                  <div className="flex flex-wrap gap-2">
-                    {voiceAgentEnabled && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleCallWorker(req.id)}
-                        className="btn-primary text-sm"
-                      >
-                        {busy ? t('voice.calling') : t('voice.call_worker')}
-                      </button>
-                    )}
-                    {req.whatsapp_cover && (
-                      <a
-                        href={req.whatsapp_cover.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="btn btn-primary text-sm"
-                      >
-                        {t('absence.share_whatsapp')}
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDeviceRespond(req.id, 'accept')}
-                      className="btn-ok text-sm"
-                    >
-                      {t('absence.record_accept')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleDeviceRespond(req.id, 'decline')}
-                      className="btn-danger text-sm"
-                    >
-                      {t('absence.record_decline')}
-                    </button>
-                    {!req.revoked_at && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleRevoke(req.id)}
-                        className="btn-secondary text-sm"
-                      >
-                        {t('absence.revoke_link')}
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {req.needs_cancellation_notice && (
-                  <div className="p-3 border border-warn rounded-md bg-surface space-y-2">
-                    <p className="text-sm text-warn font-medium">
-                      {t(`cancellation_reasons.${req.cancelled_reason || 'superseded'}`)}
-                    </p>
+            {detail.active_plan_requests.map((req) => {
+              const isOpen = req.status === 'calling' || req.status === 'pending';
+              return (
+                <div key={req.id} className="p-4 border border-border rounded-md bg-bg space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-1">
+                      <div className="font-semibold text-base">{describeMove(req)}</div>
+                      {isOpen && (
+                        <div className="text-xs text-ink/70">
+                          {t('absence.expires_at', { time: new Date(req.expires_at).toLocaleString() })}
+                        </div>
+                      )}
+                    </div>
                     <div className="flex flex-wrap gap-2">
-                      {req.whatsapp_cancellation && (
+                      <StatusBadge label={t(`cover_statuses.${req.status}`)} tone={coverStatusTone(req.status)} />
+                      {req.confirmed_on_supervisor_device && (
+                        <StatusBadge label={t('labels.confirmed_on_supervisor_device')} tone="amber" />
+                      )}
+                      {req.confirmed_via_voice_screen && (
+                        <StatusBadge label={t('voice.confirmed_via_voice_screen')} tone="green" />
+                      )}
+                      {req.confirmed_via_call && (
+                        <StatusBadge label={t('voice.confirmed_via_call')} tone="green" />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Replacement voice reply audio + text */}
+                  {(req.reply_transcript || req.reply_audio_url) && (
+                    <div className="p-3 border border-border rounded bg-surface space-y-2">
+                      <div className="text-xs font-semibold text-ink/70">{t('voice.reply_audio_title')}</div>
+                      {req.reply_transcript && <p className="text-sm">{req.reply_transcript}</p>}
+                      {req.reply_audio_url && <AuthAudio url={req.reply_audio_url} />}
+                    </div>
+                  )}
+
+                  {isOpen && (
+                    <div className="flex flex-wrap gap-2">
+                      {voiceAgentEnabled && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(
+                              `/api/supervisor/cover-requests/${req.id}/call`,
+                              'POST',
+                              undefined,
+                              t('voice.call_initiated'),
+                            )
+                          }
+                          className="btn-primary text-sm"
+                        >
+                          {t('voice.call_worker')}
+                        </button>
+                      )}
+                      {req.whatsapp_cover && (
                         <a
-                          href={req.whatsapp_cancellation.url}
+                          href={req.whatsapp_cover.url}
                           target="_blank"
                           rel="noreferrer"
                           className="btn btn-secondary text-sm"
                         >
-                          {t('today.share_cancel_whatsapp')}
+                          {t('voice.share_backup_whatsapp')}
                         </a>
                       )}
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleMarkNotified(req.id)}
-                        className="btn-primary text-sm"
+                        onClick={() =>
+                          void runAction(`/api/supervisor/cover-requests/${req.id}/device-respond`, 'POST', {
+                            decision: 'accept',
+                          })
+                        }
+                        className="btn-ok text-sm"
                       >
-                        {t('today.mark_sent')}
+                        {t('absence.record_accept')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void runAction(`/api/supervisor/cover-requests/${req.id}/device-respond`, 'POST', {
+                            decision: 'decline',
+                          })
+                        }
+                        className="btn-danger text-sm"
+                      >
+                        {t('absence.record_decline')}
                       </button>
                     </div>
-                  </div>
-                )}
-              </div>
-            ))}
+                  )}
+
+                  {req.needs_cancellation_notice && (
+                    <div className="p-3 border border-warn rounded-md bg-surface space-y-2">
+                      <p className="text-sm text-warn font-medium">
+                        {t(`cancellation_reasons.${req.cancelled_reason || 'superseded'}`)}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {req.whatsapp_cancellation && (
+                          <a
+                            href={req.whatsapp_cancellation.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn btn-secondary text-sm"
+                          >
+                            {t('today.share_cancel_whatsapp')}
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runAction(`/api/supervisor/cover-requests/${req.id}/mark-notified`)
+                          }
+                          className="btn-primary text-sm"
+                        >
+                          {t('today.mark_sent')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
@@ -525,35 +491,15 @@ export const AbsenceDetailPage: React.FC = () => {
         )}
       </section>
 
-      {/* Request history */}
+      {/* Full request history */}
       {detail.all_requests.length > detail.active_plan_requests.length && (
         <section className="card space-y-3">
           <h2 className="text-lg font-semibold text-primary">{t('absence.all_requests')}</h2>
           <div className="space-y-2">
             {detail.all_requests.map((req) => (
               <div key={req.id} className="flex flex-wrap items-center justify-between gap-2 p-3 border border-border rounded-md text-sm">
-                <div>
-                  <span className="font-semibold">{describeMove(req)}</span>
-                  {req.confirmed_on_supervisor_device && (
-                    <span className="ml-2 text-xs text-warn">({t('labels.confirmed_on_supervisor_device')})</span>
-                  )}
-                  {req.confirmed_via_call && (
-                    <span className="ml-2 text-xs text-ok">({t('voice.confirmed_via_call')})</span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-2 items-center">
-                  <StatusBadge label={t(`cover_statuses.${req.status}`)} tone={coverStatusTone(req.status)} />
-                  {req.needs_cancellation_notice && req.whatsapp_cancellation && (
-                    <a
-                      href={req.whatsapp_cancellation.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn btn-secondary text-sm"
-                    >
-                      {t('today.share_cancel_whatsapp')}
-                    </a>
-                  )}
-                </div>
+                <span className="font-semibold">{describeMove(req)}</span>
+                <StatusBadge label={t(`cover_statuses.${req.status}`)} tone={coverStatusTone(req.status)} />
               </div>
             ))}
           </div>

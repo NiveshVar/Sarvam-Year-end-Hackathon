@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.app.auth import get_client_ip, require_supervisor, verify_pin_and_issue_token
+from backend.app.auth import get_client_ip, hash_pin, require_supervisor, verify_pin_and_issue_token
 from backend.app.config import today_ist, utcnow_naive
 from backend.app.db import get_db
 from backend.app.i18n import translate
@@ -52,17 +52,18 @@ from backend.app.schemas import (
 from backend.app.seed import demo_date_for, reset_demo
 from backend.app.workflow import (
     ACTIVE_ABSENCE_STATUSES,
+    OPEN_COVER_STATUSES,
     WorkflowError,
     _snapshot_db,
-    approve_absence_plan,
-    approve_proposed_plan,
+    approve_leave,
     cancel_absence,
     create_portal_link,
     expire_overdue_requests,
+    final_confirm_absence,
     get_settings,
-    grant_leave_without_cover,
     mark_cancellation_notified,
-    plan_next_for_absence,
+    mark_leave_uncovered,
+    reject_leave,
     report_absence,
     respond_to_cover_request,
     revoke_cover_link,
@@ -119,7 +120,7 @@ def _serialize_cover_request(req: CoverRequest, absence: Absence, sup_lang: str,
     wa_cover = None
     wa_cancel = None
     if my_move and req.revoked_at is None:
-        if req.status == CoverRequestStatus.PENDING.value:
+        if req.status in OPEN_COVER_STATUSES:
             wa_cover = build_cover_whatsapp_link(
                 phone=worker.phone,
                 worker_name=worker.name,
@@ -161,6 +162,8 @@ def _serialize_cover_request(req: CoverRequest, absence: Absence, sup_lang: str,
         "confirmed_on_supervisor_device": req.confirmed_on_supervisor_device,
         "confirmed_via_call": req.confirmed_via_call,
         "confirmed_via_voice_screen": req.confirmed_via_voice_screen,
+        "reply_transcript": req.reply_transcript,
+        "reply_audio_url": f"/api/voice/cover-audio/{req.id}" if req.reply_audio_bytes else None,
         "plan_approved_at": (req.plan_approved_at.isoformat() + "Z") if req.plan_approved_at else None,
         "latest_call": (
             {
@@ -205,7 +208,7 @@ def _serialize_absence_summary(ab: Absence, workers_map: dict[int, Worker], assi
         "has_audio": bool(ab.audio_bytes or ab.audio_path),
         "transcript": ab.transcript,
         "transcript_lang": ab.transcript_lang,
-        "pending_request_count": sum(1 for r in ab.cover_requests if r.status == CoverRequestStatus.PENDING.value),
+        "pending_request_count": sum(1 for r in ab.cover_requests if r.status in OPEN_COVER_STATUSES),
         "pending_notice_count": sum(
             1
             for r in ab.cover_requests
@@ -243,7 +246,7 @@ def get_board(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     # Enforce lazy timeout checks on every board load
-    _, _ = expire_overdue_requests(db)
+    expire_overdue_requests(db)
     db.commit()
 
     today = today_ist()
@@ -315,8 +318,8 @@ def get_board(
             Absence.status.notin_(
                 [
                     AbsenceStatus.CONFIRMED.value,
+                    AbsenceStatus.REJECTED.value,
                     AbsenceStatus.CANCELLED.value,
-                    AbsenceStatus.GRANTED_WITHOUT_COVER.value,
                 ]
             )
         )
@@ -368,6 +371,7 @@ def create_worker(
         language=body.language,
         has_smartphone=body.has_smartphone,
         active=True,
+        pin_hash=hash_pin(body.pin),
         skills=list(machines),
     )
     db.add(w)
@@ -404,6 +408,8 @@ def update_worker(
         w.has_smartphone = body.has_smartphone
     if body.active is not None:
         w.active = body.active
+    if body.pin is not None:
+        w.pin_hash = hash_pin(body.pin)
     if body.skill_ids is not None:
         w.skills = list(db.scalars(select(Machine).where(Machine.id.in_(body.skill_ids))).all()) if body.skill_ids else []
     try:
@@ -800,48 +806,61 @@ def get_absence_detail(
     }
 
 
-@router.post("/absences/{absence_id}/approve-plan")
-def approve_plan_for_outreach(
+@router.post("/absences/{absence_id}/approve-leave")
+def approve_leave_route(
     absence_id: int,
     actor: str = Depends(require_supervisor),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     try:
-        outcome = approve_proposed_plan(db, absence_id, actor=actor)
+        approve_leave(db, absence_id, actor=actor)
     except WorkflowError as exc:
-        raise HTTPException(status_code=404, detail={"code": "absence_not_found", "message": str(exc)})
+        raise HTTPException(status_code=400, detail={"code": "workflow_error", "message": str(exc)})
     db.commit()
-    detail = get_absence_detail(absence_id, actor, db)
-    return {"approved": outcome.approved, "changed": outcome.changed, "errors": outcome.errors, "absence": detail}
+    return get_absence_detail(absence_id, actor, db)
 
 
-@router.post("/absences/{absence_id}/grant-leave")
-def grant_leave_route(
+@router.post("/absences/{absence_id}/reject-leave")
+def reject_leave_route(
     absence_id: int,
     actor: str = Depends(require_supervisor),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     try:
-        grant_leave_without_cover(db, absence_id, actor=actor)
+        reject_leave(db, absence_id, actor=actor)
     except WorkflowError as exc:
         raise HTTPException(status_code=404, detail={"code": "absence_not_found", "message": str(exc)})
     db.commit()
     return get_absence_detail(absence_id, actor, db)
 
 
-@router.post("/absences/{absence_id}/approve")
-def approve_absence(
+@router.post("/absences/{absence_id}/final-confirm")
+def final_confirm_route(
     absence_id: int,
     actor: str = Depends(require_supervisor),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     try:
-        outcome = approve_absence_plan(db, absence_id, actor=actor)
+        outcome = final_confirm_absence(db, absence_id, actor=actor)
     except WorkflowError as exc:
         raise HTTPException(status_code=404, detail={"code": "absence_not_found", "message": str(exc)})
     db.commit()
     detail = get_absence_detail(absence_id, actor, db)
     return {"approved": outcome.approved, "changed": outcome.changed, "errors": outcome.errors, "absence": detail}
+
+
+@router.post("/absences/{absence_id}/mark-uncovered")
+def mark_uncovered_route(
+    absence_id: int,
+    actor: str = Depends(require_supervisor),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        mark_leave_uncovered(db, absence_id, actor=actor)
+    except WorkflowError as exc:
+        raise HTTPException(status_code=404, detail={"code": "absence_not_found", "message": str(exc)})
+    db.commit()
+    return get_absence_detail(absence_id, actor, db)
 
 
 @router.post("/absences/{absence_id}/cancel")
@@ -858,20 +877,6 @@ def cancel_absence_route(
     return get_absence_detail(absence_id, actor, db)
 
 
-@router.post("/absences/{absence_id}/replan")
-def replan_absence(
-    absence_id: int,
-    actor: str = Depends(require_supervisor),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    try:
-        plan_next_for_absence(db, absence_id, actor=actor)
-    except WorkflowError as exc:
-        raise HTTPException(status_code=404, detail={"code": "absence_not_found", "message": str(exc)})
-    db.commit()
-    return get_absence_detail(absence_id, actor, db)
-
-
 @router.post("/cover-requests/{request_id}/device-respond")
 def supervisor_device_respond(
     request_id: int,
@@ -882,8 +887,8 @@ def supervisor_device_respond(
     req = db.get(CoverRequest, request_id)
     if req is None:
         raise HTTPException(status_code=404, detail={"code": "cover_request_not_found"})
-    if req.status == CoverRequestStatus.PROPOSED.value:
-        raise HTTPException(status_code=400, detail={"code": "plan_not_approved"})
+    if req.status not in OPEN_COVER_STATUSES:
+        raise HTTPException(status_code=400, detail={"code": "cover_request_not_open"})
     try:
         outcome = respond_to_cover_request(
             db,
@@ -897,7 +902,6 @@ def supervisor_device_respond(
     db.commit()
     return {
         "changed": outcome.changed,
-        "auto_confirmed": outcome.auto_confirmed,
         "status": outcome.request.status,
         "confirmed_on_supervisor_device": outcome.request.confirmed_on_supervisor_device,
         "absence": get_absence_detail(outcome.absence.id, actor, db),

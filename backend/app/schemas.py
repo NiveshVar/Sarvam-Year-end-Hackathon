@@ -14,12 +14,18 @@ class LoginRequest(BaseModel):
     pin: str = Field(min_length=1, max_length=32)
 
 
+class WorkerLoginRequest(BaseModel):
+    phone: str = Field(min_length=5, max_length=32)
+    pin: str = Field(min_length=1, max_length=32)
+
+
 class WorkerCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     phone: str = Field(min_length=5, max_length=32)
     language: str = Field(default="ta")
     skill_ids: list[str] = Field(default_factory=list)
     has_smartphone: bool = True
+    pin: str = Field(min_length=4, max_length=32)
 
     @field_validator("language")
     @classmethod
@@ -36,6 +42,7 @@ class WorkerUpdate(BaseModel):
     skill_ids: list[str] | None = None
     has_smartphone: bool | None = None
     active: bool | None = None
+    pin: str | None = Field(default=None, min_length=4, max_length=32)
 
     @field_validator("language")
     @classmethod

@@ -165,6 +165,8 @@ def extract_absence_intent(
         f"{reference_today.isoformat()}.\n"
         "- Resolve 'tomorrow'/'நாளை'/'कल'/'kal'/'naalaikku' to "
         f"{tomorrow.isoformat()}.\n"
+        "- Resolve 'day after tomorrow'/'நாளை மறுநாள்'/'परसों'/'parson' to "
+        f"{(reference_today + timedelta(days=2)).isoformat()}.\n"
         "- NEVER guess a missing date or shift: return null and include it in unclear_fields."
     )
 

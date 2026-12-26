@@ -1,4 +1,4 @@
-"""End-to-end workflow tests for the updated approval-first, auto-confirm, no-auto-replan lifecycle."""
+"""Workflow tests for the final flow: Requested -> Approve/Reject -> Calling -> Accepted -> Final confirm."""
 
 from __future__ import annotations
 
@@ -22,12 +22,12 @@ from backend.app.models import (
 from backend.app.seed import reset_demo, seed_demo_data
 from backend.app.workflow import (
     WorkflowError,
-    approve_proposed_plan,
+    approve_leave,
     create_portal_link,
     expire_overdue_requests,
-    grant_leave_without_cover,
+    final_confirm_absence,
     mark_cancellation_notified,
-    plan_next_for_absence,
+    reject_leave,
     report_absence,
     resolve_portal_link,
     respond_to_cover_request,
@@ -71,59 +71,51 @@ def test_demo_scenario_end_to_end_on_any_date(base_today: date) -> None:
     sunita = _worker_by_name(db, "Sunita")
     karthik = _worker_by_name(db, "Karthik")
 
-    hindi_workers = db.scalars(select(Worker).where(Worker.language == "hi")).all()
-    assert len(hindi_workers) >= 3
+    assert len(db.scalars(select(Worker).where(Worker.language == "hi")).all()) >= 3
     assert manoj.language == "hi" and manoj.has_smartphone is True
     assert sunita.language == "hi" and sunita.has_smartphone is False
 
-    # 1. Ravi reports absent -> plan proposed (awaiting_plan_approval, NOT contactable yet!)
+    # 1. Ravi requests leave -> status is `requested`, NO calls started yet!
     absence, reqs = report_absence(db, ravi.id, demo_day, "morning", actor=f"worker:{ravi.id}", reason="fever", now=now)
-    assert absence.status == AbsenceStatus.AWAITING_PLAN_APPROVAL.value
-    assert len(reqs) == 1 and reqs[0].worker_asked_id == kumar.id
-    assert reqs[0].status == CoverRequestStatus.PROPOSED.value
+    assert absence.status == AbsenceStatus.REQUESTED.value
+    assert reqs == []
+
+    # 2. Supervisor approves leave -> auto-calls Kumar (direct cover)
+    absence, call_reqs = approve_leave(db, absence.id, actor="supervisor", now=now + timedelta(minutes=1))
+    assert absence.status == AbsenceStatus.CALLING.value
+    assert len(call_reqs) == 1 and call_reqs[0].worker_asked_id == kumar.id
+    assert call_reqs[0].status == CoverRequestStatus.CALLING.value
 
     karthik_rej = next(r for r in absence.last_rejection_reasons if r["worker_id"] == karthik.id)
     assert any(reason["code"] == "max_weekly_hours" for reason in karthik_rej["reasons"])
     sunita_rej = next(r for r in absence.last_rejection_reasons if r["worker_id"] == sunita.id)
     assert any(reason["code"] == "insufficient_rest_before" for reason in sunita_rej["reasons"])
 
-    # Reply before supervisor approves plan is BLOCKED
-    with pytest.raises(WorkflowError, match="plan_not_approved"):
-        respond_to_cover_request(db, reqs[0].token, "accept", actor="kumar", now=now)
-
-    # 2. Supervisor approves plan -> asking
-    app_out = approve_proposed_plan(db, absence.id, actor="supervisor", now=now + timedelta(minutes=1))
-    assert app_out.approved is True
-    assert absence.status == AbsenceStatus.ASKING.value
-    assert reqs[0].status == CoverRequestStatus.PENDING.value
-
-    # 3. Kumar declines -> needs_decision (NO auto-replan!)
-    k_out = respond_to_cover_request(db, reqs[0].token, "decline", actor="kumar", now=now + timedelta(minutes=2))
+    # 3. Kumar says NO -> AUTOMATICALLY calls Selvi (ta) + Manoj (hi) swap, never asks Kumar twice!
+    k_out = respond_to_cover_request(db, call_reqs[0].token, "decline", actor="kumar", now=now + timedelta(minutes=2))
     assert k_out.changed is True
     assert k_out.request.status == CoverRequestStatus.DECLINED.value
-    assert absence.status == AbsenceStatus.NEEDS_DECISION.value
+    assert absence.status == AbsenceStatus.CALLING.value
+    assert {r.worker_asked_id for r in k_out.next_call_requests} == {selvi.id, manoj.id}
+    assert kumar.id not in {r.worker_asked_id for r in k_out.next_call_requests}
 
-    # 4. Supervisor clicks "Find another worker" -> proposes Selvi (ta) + Manoj (hi) swap
-    swap_reqs, _ = plan_next_for_absence(db, absence.id, actor="supervisor", now=now + timedelta(minutes=3))
-    assert absence.status == AbsenceStatus.AWAITING_PLAN_APPROVAL.value
-    assert {r.worker_asked_id for r in swap_reqs} == {selvi.id, manoj.id}
-    assert kumar.id not in {r.worker_asked_id for r in swap_reqs}
+    selvi_req = next(r for r in k_out.next_call_requests if r.worker_asked_id == selvi.id)
+    manoj_req = next(r for r in k_out.next_call_requests if r.worker_asked_id == manoj.id)
 
-    # Approve swap plan
-    assert approve_proposed_plan(db, absence.id, actor="supervisor", now=now + timedelta(minutes=4)).approved is True
-    selvi_req = next(r for r in swap_reqs if r.worker_asked_id == selvi.id)
-    manoj_req = next(r for r in swap_reqs if r.worker_asked_id == manoj.id)
+    # 4. Selvi accepts (duplicate tap does nothing); still waiting for Manoj
+    s1 = respond_to_cover_request(db, selvi_req.token, "accept", actor="selvi", now=now + timedelta(minutes=4))
+    assert s1.changed is True and absence.status == AbsenceStatus.CALLING.value
+    assert respond_to_cover_request(db, selvi_req.token, "accept", actor="selvi", now=now + timedelta(minutes=5)).changed is False
 
-    # 5. Selvi accepts (duplicate tap is a no-op)
-    s1 = respond_to_cover_request(db, selvi_req.token, "accept", actor="selvi", now=now + timedelta(minutes=5))
-    assert s1.changed is True and s1.auto_confirmed is False
-    assert absence.status == AbsenceStatus.ASKING.value
-    assert respond_to_cover_request(db, selvi_req.token, "accept", actor="selvi", now=now + timedelta(minutes=6)).changed is False
+    # 5. Manoj accepts -> absence moves to `accepted` (waits for supervisor Final confirm!)
+    m1 = respond_to_cover_request(db, manoj_req.token, "accept", actor="manoj", now=now + timedelta(minutes=6))
+    assert m1.changed is True and absence.status == AbsenceStatus.ACCEPTED.value
 
-    # 6. Manoj accepts -> hard rules re-checked & AUTO-CONFIRMED (NO second approval!)
-    m1 = respond_to_cover_request(db, manoj_req.token, "accept", actor="manoj", now=now + timedelta(minutes=8))
-    assert m1.changed is True and m1.auto_confirmed is True
+    # 6. Supervisor taps Final confirm -> hard rules re-checked, roster updated!
+    fc = final_confirm_absence(db, absence.id, actor="supervisor", now=now + timedelta(minutes=8))
+    assert fc.approved is True and fc.changed is True
     assert absence.status == AbsenceStatus.CONFIRMED.value
+    assert final_confirm_absence(db, absence.id, actor="supervisor", now=now + timedelta(minutes=9)).changed is False
 
     morning_rows = {
         (a.machine_id, a.worker_id)
@@ -134,86 +126,96 @@ def test_demo_scenario_end_to_end_on_any_date(base_today: date) -> None:
     assert all(wid != ravi.id for _, wid in morning_rows)
 
     actions = {log.action for log in db.scalars(select(AuditLog)).all()}
-    assert {"cover_plan_approved_for_outreach", "cover_request_declined", "absence_auto_confirmed"}.issubset(actions)
+    assert {"leave_requested", "leave_approved", "in_app_calls_started", "absence_final_confirmed"}.issubset(actions)
 
 
-def test_swap_partner_decline_cancels_accepted_partner_and_needs_decision() -> None:
+def test_reject_leave_changes_nothing() -> None:
     db = _fresh_db()
     now = datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)
     demo_day = seed_demo_data(db, base_today=date(2026, 12, 26), now=now)
+    ravi = _worker_by_name(db, "Ravi")
 
+    ab, _ = report_absence(db, ravi.id, demo_day, "morning", actor="ravi", now=now)
+    reject_leave(db, ab.id, actor="supervisor", now=now + timedelta(minutes=1))
+    assert ab.status == AbsenceStatus.REJECTED.value
+    assert db.scalars(select(CoverRequest)).all() == []
+    assert db.scalar(select(Assignment).where(Assignment.worker_id == ravi.id, Assignment.date == demo_day)) is not None
+
+
+def test_swap_partner_decline_cancels_accepted_partner_and_marks_uncovered() -> None:
+    db = _fresh_db()
+    now = datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)
+    demo_day = seed_demo_data(db, base_today=date(2026, 12, 26), now=now)
     ravi = _worker_by_name(db, "Ravi")
     selvi = _worker_by_name(db, "Selvi")
     manoj = _worker_by_name(db, "Manoj")
 
-    absence, reqs = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
-    approve_proposed_plan(db, absence.id, actor="supervisor", now=now)
-    respond_to_cover_request(db, reqs[0].token, "decline", actor="kumar", now=now + timedelta(minutes=1))
+    ab, _ = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
+    _, reqs = approve_leave(db, ab.id, actor="supervisor", now=now)
+    k_out = respond_to_cover_request(db, reqs[0].token, "decline", actor="kumar", now=now + timedelta(minutes=1))
 
-    swap_reqs, _ = plan_next_for_absence(db, absence.id, actor="supervisor", now=now + timedelta(minutes=2))
-    approve_proposed_plan(db, absence.id, actor="supervisor", now=now + timedelta(minutes=2))
-    selvi_req = next(r for r in swap_reqs if r.worker_asked_id == selvi.id)
-    manoj_req = next(r for r in swap_reqs if r.worker_asked_id == manoj.id)
+    selvi_req = next(r for r in k_out.next_call_requests if r.worker_asked_id == selvi.id)
+    manoj_req = next(r for r in k_out.next_call_requests if r.worker_asked_id == manoj.id)
 
-    respond_to_cover_request(db, selvi_req.token, "accept", actor="selvi", now=now + timedelta(minutes=3))
-    m_out = respond_to_cover_request(db, manoj_req.token, "decline", actor="manoj", now=now + timedelta(minutes=4))
+    respond_to_cover_request(db, selvi_req.token, "accept", actor="selvi", now=now + timedelta(minutes=2))
+    m_out = respond_to_cover_request(db, manoj_req.token, "decline", actor="manoj", now=now + timedelta(minutes=3))
     assert len(m_out.cancelled_accepted_requests) == 1
     cancelled = m_out.cancelled_accepted_requests[0]
     assert cancelled.status == CoverRequestStatus.CANCELLED.value
     assert cancelled.cancelled_reason == CancellationReason.PARTNER_DECLINED.value
-    assert cancelled.cancellation_notified_at is None
-    assert absence.status == AbsenceStatus.NEEDS_DECISION.value
+    assert ab.status == AbsenceStatus.UNCOVERED.value
 
-    mark_cancellation_notified(db, cancelled.id, actor="supervisor", now=now + timedelta(minutes=5))
+    mark_cancellation_notified(db, cancelled.id, actor="supervisor", now=now + timedelta(minutes=4))
     assert cancelled.cancellation_notified_at is not None
 
-    # Supervisor grants leave without cover
-    grant_leave_without_cover(db, absence.id, actor="supervisor", now=now + timedelta(minutes=6))
-    assert absence.status == AbsenceStatus.GRANTED_WITHOUT_COVER.value
 
-
-def test_timeout_moves_to_needs_decision_without_auto_replan() -> None:
+def test_timeout_auto_calls_next_plan_then_uncovered() -> None:
     db = _fresh_db()
     now = datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)
     demo_day = seed_demo_data(db, base_today=date(2026, 12, 26), now=now)
     ravi = _worker_by_name(db, "Ravi")
+    kumar = _worker_by_name(db, "Kumar")
+    selvi = _worker_by_name(db, "Selvi")
+    manoj = _worker_by_name(db, "Manoj")
 
-    absence, reqs = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
-    approve_proposed_plan(db, absence.id, actor="supervisor", now=now)
+    ab, _ = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
+    approve_leave(db, ab.id, actor="supervisor", now=now)
 
-    expired, cancelled_acc = expire_overdue_requests(db, now=now + timedelta(minutes=31))
-    assert len(expired) == 1 and cancelled_acc == []
-    assert absence.status == AbsenceStatus.NEEDS_DECISION.value
-    # Confirm no new CoverRequest was auto-created
-    assert len(db.scalars(select(CoverRequest).where(CoverRequest.absence_id == absence.id)).all()) == 1
+    expired, _, next_calls = expire_overdue_requests(db, now=now + timedelta(minutes=31))
+    assert len(expired) == 1 and expired[0].worker_asked_id == kumar.id
+    assert {r.worker_asked_id for r in next_calls} == {selvi.id, manoj.id}
+    assert ab.status == AbsenceStatus.CALLING.value
+
+    expired2, _, next_calls2 = expire_overdue_requests(db, now=now + timedelta(minutes=62))
+    assert len(expired2) == 2 and next_calls2 == []
+    assert ab.status == AbsenceStatus.UNCOVERED.value
 
 
-def test_two_competing_absences_auto_confirm_prevents_double_booking() -> None:
+def test_competing_absences_final_confirm_prevents_double_booking() -> None:
     db = _fresh_db()
     now = datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)
     demo_day = seed_demo_data(db, base_today=date(2026, 12, 26), now=now)
-
     ravi = _worker_by_name(db, "Ravi")
     selvi = _worker_by_name(db, "Selvi")
     kumar = _worker_by_name(db, "Kumar")
 
-    abs1, reqs1 = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
-    abs2, reqs2 = report_absence(db, selvi.id, demo_day, "morning", actor="test", now=now)
-    approve_proposed_plan(db, abs1.id, actor="supervisor", now=now)
-    approve_proposed_plan(db, abs2.id, actor="supervisor", now=now)
+    abs1, _ = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
+    abs2, _ = report_absence(db, selvi.id, demo_day, "morning", actor="test", now=now)
+    _, r1 = approve_leave(db, abs1.id, actor="supervisor", now=now)
+    _, r2 = approve_leave(db, abs2.id, actor="supervisor", now=now)
 
-    assert reqs1[0].worker_asked_id == kumar.id
-    assert reqs2[0].worker_asked_id == kumar.id
+    assert r1[0].worker_asked_id == kumar.id and r2[0].worker_asked_id == kumar.id
+    respond_to_cover_request(db, r1[0].token, "accept", actor="kumar", now=now + timedelta(minutes=1))
+    respond_to_cover_request(db, r2[0].token, "accept", actor="kumar", now=now + timedelta(minutes=2))
 
-    # Kumar accepts #1 -> AUTO-CONFIRMED!
-    o1 = respond_to_cover_request(db, reqs1[0].token, "accept", actor="kumar", now=now + timedelta(minutes=1))
-    assert o1.auto_confirmed is True and abs1.status == AbsenceStatus.CONFIRMED.value
-
-    # Kumar accepts #2 -> hard-rule re-check catches overlapping_shift, rejects auto-confirm, sets needs_decision!
-    o2 = respond_to_cover_request(db, reqs2[0].token, "accept", actor="kumar", now=now + timedelta(minutes=2))
-    assert o2.auto_confirmed is False
-    assert any(e["code"] == "overlapping_shift" for e in o2.hard_rule_errors)
-    assert abs2.status == AbsenceStatus.NEEDS_DECISION.value
+    # Final confirm #1 succeeds
+    assert final_confirm_absence(db, abs1.id, actor="supervisor", now=now + timedelta(minutes=3)).approved is True
+    # Final confirm #2 catches overlapping_shift and auto-calls Manoj!
+    out2 = final_confirm_absence(db, abs2.id, actor="supervisor", now=now + timedelta(minutes=4))
+    assert out2.approved is False
+    assert any(e["code"] == "overlapping_shift" for e in out2.errors)
+    assert len(out2.next_call_requests) == 1
+    assert out2.next_call_requests[0].worker_asked_id == _worker_by_name(db, "Manoj").id
 
 
 def test_portal_and_cover_links_expire_and_revoke() -> None:
@@ -225,12 +227,11 @@ def test_portal_and_cover_links_expire_and_revoke() -> None:
     link = create_portal_link(db, ravi.id, actor="supervisor", expires_in_days=7, now=now)
     assert resolve_portal_link(db, link.token, now=now + timedelta(days=6)) is not None
     assert resolve_portal_link(db, link.token, now=now + timedelta(days=8)) is None
-
     revoke_portal_link(db, link.id, actor="supervisor", now=now + timedelta(hours=1))
     assert resolve_portal_link(db, link.token, now=now + timedelta(hours=2)) is None
 
-    ab, reqs = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
-    approve_proposed_plan(db, ab.id, actor="supervisor", now=now)
+    ab, _ = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
+    _, reqs = approve_leave(db, ab.id, actor="supervisor", now=now)
     revoke_cover_link(db, reqs[0].id, actor="supervisor", now=now + timedelta(minutes=1))
     with pytest.raises(WorkflowError):
         respond_to_cover_request(db, reqs[0].token, "accept", actor="kumar", now=now + timedelta(minutes=2))
@@ -241,13 +242,13 @@ def test_reset_demo_and_device_confirmation_and_locales() -> None:
     now = datetime(2026, 12, 26, 10, 0, tzinfo=timezone.utc)
     demo_day = seed_demo_data(db, base_today=date(2026, 12, 26), now=now)
     ravi = _worker_by_name(db, "Ravi")
-    ab, reqs = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
-    approve_proposed_plan(db, ab.id, actor="supervisor", now=now)
+    ab, _ = report_absence(db, ravi.id, demo_day, "morning", actor="test", now=now)
+    _, reqs = approve_leave(db, ab.id, actor="supervisor", now=now)
     out = respond_to_cover_request(
         db, reqs[0].token, "accept", actor="supervisor", on_supervisor_device=True, now=now + timedelta(minutes=1)
     )
     assert out.request.confirmed_on_supervisor_device is True
-    assert out.auto_confirmed is True
+    assert ab.status == AbsenceStatus.ACCEPTED.value
 
     new_demo_day = reset_demo(db, base_today=date(2026, 12, 27), now=now + timedelta(days=1))
     assert new_demo_day == date(2026, 12, 28)

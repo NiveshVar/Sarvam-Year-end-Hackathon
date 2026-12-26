@@ -28,14 +28,20 @@ from backend.app.db import Base
 
 
 class AbsenceStatus(str, Enum):
+    REQUESTED = "requested"
     REPORTED = "reported"
     NEEDS_CLARIFICATION = "needs_clarification"
+    LEAVE_APPROVED = "leave_approved"
+    REJECTED = "rejected"
     PLANNING = "planning"
     AWAITING_PLAN_APPROVAL = "awaiting_plan_approval"
+    CALLING = "calling"
     ASKING = "asking"
+    ACCEPTED = "accepted"
     AWAITING_APPROVAL = "awaiting_approval"
     NEEDS_DECISION = "needs_decision"
     CONFIRMED = "confirmed"
+    UNCOVERED = "uncovered"
     GRANTED_WITHOUT_COVER = "granted_without_cover"
     UNFILLED = "unfilled"
     CANCELLED = "cancelled"
@@ -43,6 +49,7 @@ class AbsenceStatus(str, Enum):
 
 class CoverRequestStatus(str, Enum):
     PROPOSED = "proposed"
+    CALLING = "calling"
     PENDING = "pending"
     ACCEPTED = "accepted"
     DECLINED = "declined"
@@ -96,6 +103,8 @@ class Worker(Base):
     language: Mapped[str] = mapped_column(String(16), nullable=False, default="ta")
     has_smartphone: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    pin_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    ready_for_calls: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     skills: Mapped[list[Machine]] = relationship("Machine", secondary=worker_skills, lazy="selectin")
     portal_links: Mapped[list[WorkerPortalLink]] = relationship(
@@ -246,6 +255,8 @@ class PinAttempt(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     ip_address: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    scope: Mapped[str] = mapped_column(String(32), nullable=False, default="supervisor", index=True)
+    identifier: Mapped[str] = mapped_column(String(128), nullable=False, default="supervisor", index=True)
     attempted_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow_naive, index=True)
     succeeded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 

@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.app.auth import require_supervisor
+from backend.app.auth import require_supervisor, require_worker
 from backend.app.config import get_config, today_ist, utcnow_naive
 from backend.app.db import get_db
 from backend.app.i18n import translate
@@ -28,7 +28,7 @@ from backend.app.sarvam import (
     transcribe_audio,
     translate_text,
 )
-from backend.app.workflow import WorkflowError, report_absence, resolve_portal_link
+from backend.app.workflow import OPEN_COVER_STATUSES, WorkflowError, report_absence, resolve_portal_link
 
 router = APIRouter(tags=["voice"])
 
@@ -238,6 +238,153 @@ def worker_voice_confirm(
     }
 
 
+@router.post("/api/worker/me/call-agent-turn")
+async def worker_me_call_agent_turn(
+    file: UploadFile = File(...),
+    worker_id: int = Depends(require_worker),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Authenticated worker 'Call agent' turn: knows who they are from login, stores audio in DB."""
+    worker = db.get(Worker, worker_id)
+    if worker is None or not worker.active:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "worker_inactive"})
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail={"code": "empty_audio", "fallback": "typed"})
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail={"code": "audio_too_large", "fallback": "typed"})
+
+    ext = _audio_ext_for_content_type(file.content_type or "", file.filename or "")
+    audio_id = _save_audio_db(db, worker.id, audio_bytes, ext)
+
+    try:
+        stt = transcribe_audio(
+            audio_bytes=audio_bytes,
+            filename=f"recording.{ext}",
+            content_type=file.content_type or f"audio/{ext}",
+        )
+    except SarvamError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": str(exc), "fallback": "typed"},
+        )
+
+    valid_shift_ids = [s.id for s in db.scalars(select(Shift).order_by(Shift.sort_order, Shift.id)).all()]
+    try:
+        extraction = extract_absence_intent(
+            transcript=stt.transcript,
+            reference_today=today_ist(),
+            valid_shift_ids=valid_shift_ids,
+        )
+    except SarvamError:
+        return {
+            "audio_id": audio_id,
+            "transcript": stt.transcript,
+            "transcript_lang": bcp47_to_short(stt.language_code),
+            "extraction": {"intent": "unclear", "date_iso": None, "shift_id": None, "reason": None, "unclear_fields": ["date", "shift"]},
+            "ready_to_confirm": False,
+            "readback_text": translate(worker.language, "voice.readback_unclear"),
+            "readback_audio_b64": None,
+        }
+
+    readback_text = _build_readback_text(worker.language, extraction.date_iso, extraction.shift_id, extraction.reason)
+    readback_audio_b64: str | None = None
+    try:
+        mp3_bytes = synthesize_speech(readback_text, worker.language)
+        readback_audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")
+    except SarvamError:
+        readback_audio_b64 = None
+
+    return {
+        "audio_id": audio_id,
+        "transcript": stt.transcript,
+        "transcript_lang": bcp47_to_short(stt.language_code),
+        "extraction": {
+            "intent": extraction.intent,
+            "date_iso": extraction.date_iso,
+            "shift_id": extraction.shift_id,
+            "reason": extraction.reason,
+            "unclear_fields": extraction.unclear_fields,
+        },
+        "ready_to_confirm": extraction.intent == "report_absence" and bool(extraction.date_iso) and bool(extraction.shift_id),
+        "readback_text": readback_text,
+        "readback_audio_b64": readback_audio_b64,
+    }
+
+
+@router.get("/api/worker/me/calls/{request_id}/tts")
+def worker_me_call_tts(
+    request_id: int,
+    worker_id: int = Depends(require_worker),
+    db: Session = Depends(get_db),
+) -> Response:
+    req = db.get(CoverRequest, request_id)
+    if req is None:
+        raise HTTPException(status_code=404, detail={"code": "cover_request_not_found"})
+    if req.worker_asked_id != worker_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": "not_your_request"})
+    return worker_cover_tts(req.token, db)
+
+
+@router.post("/api/worker/me/calls/{request_id}/voice-answer")
+async def worker_me_call_voice_answer(
+    request_id: int,
+    file: UploadFile = File(...),
+    worker_id: int = Depends(require_worker),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    req = db.get(CoverRequest, request_id)
+    if req is None:
+        raise HTTPException(status_code=404, detail={"code": "cover_request_not_found"})
+    if req.worker_asked_id != worker_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": "not_your_request"})
+    if req.status not in OPEN_COVER_STATUSES:
+        raise HTTPException(status_code=400, detail={"code": "cover_request_not_open"})
+
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail={"code": "empty_audio"})
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail={"code": "audio_too_large"})
+
+    ext = _audio_ext_for_content_type(file.content_type or "", file.filename or "")
+    audio_id = _save_audio_db(db, worker_id, audio_bytes, ext)
+
+    try:
+        stt = transcribe_audio(
+            audio_bytes=audio_bytes,
+            filename=f"answer.{ext}",
+            content_type=file.content_type or f"audio/{ext}",
+        )
+    except SarvamError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": str(exc)})
+
+    answer = _classify_yes_no_strict(stt.transcript)
+    lang = req.worker_asked.language
+    repeat_key = (
+        "voice.repeat_yes"
+        if answer == "yes"
+        else "voice.repeat_no"
+        if answer == "no"
+        else "voice.repeat_unclear"
+    )
+    repeat_text = translate(lang, repeat_key)
+    repeat_audio_b64: str | None = None
+    try:
+        mp3_bytes = synthesize_speech(repeat_text, lang)
+        repeat_audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")
+    except SarvamError:
+        repeat_audio_b64 = None
+
+    return {
+        "audio_id": audio_id,
+        "transcript": stt.transcript,
+        "answer": answer,
+        "repeat_back_text": repeat_text,
+        "repeat_back_audio_b64": repeat_audio_b64,
+    }
+
+
 @router.post("/api/worker/cover/{token}/voice-answer")
 async def worker_cover_voice_answer(
     token: str,
@@ -253,9 +400,7 @@ async def worker_cover_voice_answer(
         raise HTTPException(status_code=404, detail={"code": "cover_link_not_found"})
     if req.revoked_at is not None:
         raise HTTPException(status_code=410, detail={"code": "cover_link_revoked"})
-    if req.status == "proposed":
-        raise HTTPException(status_code=403, detail={"code": "plan_not_approved"})
-    if req.status != "pending":
+    if req.status not in OPEN_COVER_STATUSES:
         raise HTTPException(status_code=400, detail={"code": "cover_request_not_pending"})
 
     audio_bytes = await file.read()
@@ -354,22 +499,28 @@ def worker_cover_tts(token: str, db: Session = Depends(get_db)) -> Response:
     if req.status == "cancelled":
         text = translate(lang, f"cancellation_reasons.{req.cancelled_reason or 'superseded'}")
     elif my_move and my_move.get("from_machine_id"):
+        shift_row = db.get(Shift, absence.shift_id)
         text = translate(
             lang,
-            "worker.swap_prompt",
+            "worker.swap_prompt_with_time",
             date=absence.date.isoformat(),
             shift=translate(lang, f"shifts.{absence.shift_id}"),
+            start=shift_row.start_time if shift_row else "",
+            end=shift_row.end_time if shift_row else "",
             **{
                 "from": translate(lang, f"machines.{my_move['from_machine_id']}"),
                 "to": translate(lang, f"machines.{my_move['to_machine_id']}"),
             },
         )
     elif my_move:
+        shift_row = db.get(Shift, absence.shift_id)
         text = translate(
             lang,
-            "worker.direct_prompt",
+            "worker.direct_prompt_with_time",
             date=absence.date.isoformat(),
             shift=translate(lang, f"shifts.{absence.shift_id}"),
+            start=shift_row.start_time if shift_row else "",
+            end=shift_row.end_time if shift_row else "",
             machine=translate(lang, f"machines.{my_move['to_machine_id']}"),
         )
     else:

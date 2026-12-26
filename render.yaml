@@ -13,6 +13,8 @@ services:
         value: 3.11.9
       - key: SUPERVISOR_PIN
         sync: false
+      - key: DEMO_WORKER_PIN
+        sync: false
       - key: SESSION_SECRET
         generateValue: true
       - key: PUBLIC_BASE_URL

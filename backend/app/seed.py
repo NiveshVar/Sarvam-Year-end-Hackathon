@@ -7,7 +7,8 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from backend.app.config import today_ist, utcnow_naive
+from backend.app.auth import hash_pin
+from backend.app.config import get_config, today_ist, utcnow_naive
 from backend.app.models import (
     Absence,
     Assignment,
@@ -94,6 +95,7 @@ def seed_demo_data(
         ("Sunita", "+91 90000 00009", "hi", False, ["carding_1", "ring_frame_1"]),
         ("Karthik", "+91 90000 00010", "en", True, ["ring_frame_1", "loom_1"]),
     ]
+    worker_pin_hash = hash_pin(get_config().demo_worker_pin)
     workers: dict[str, Worker] = {}
     for name, phone, lang, has_phone, skill_ids in workers_spec:
         w = Worker(
@@ -102,6 +104,7 @@ def seed_demo_data(
             language=lang,
             has_smartphone=has_phone,
             active=True,
+            pin_hash=worker_pin_hash,
             skills=[machines[sid] for sid in skill_ids],
         )
         db.add(w)

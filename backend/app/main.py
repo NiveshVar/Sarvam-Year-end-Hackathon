@@ -33,6 +33,14 @@ def run_additive_migrations(engine) -> None:
     dt_type = "TIMESTAMP" if is_pg else "DATETIME"
 
     additions: dict[str, list[tuple[str, str]]] = {
+        "workers": [
+            ("pin_hash", "VARCHAR(255)"),
+            ("ready_for_calls", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+        ],
+        "pin_attempts": [
+            ("scope", "VARCHAR(32) NOT NULL DEFAULT 'supervisor'"),
+            ("identifier", "VARCHAR(128) NOT NULL DEFAULT 'supervisor'"),
+        ],
         "absences": [
             ("transcript_translations", json_type),
             ("audio_bytes", blob_type),

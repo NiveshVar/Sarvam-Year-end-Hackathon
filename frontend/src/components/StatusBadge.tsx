@@ -21,14 +21,20 @@ export function absenceStatusTone(status: string): Tone {
   switch (status) {
     case 'confirmed':
       return 'green';
+    case 'requested':
+    case 'reported':
+    case 'leave_approved':
+    case 'calling':
     case 'asking':
+    case 'accepted':
     case 'awaiting_plan_approval':
     case 'awaiting_approval':
     case 'needs_decision':
     case 'planning':
     case 'needs_clarification':
-    case 'reported':
       return 'amber';
+    case 'rejected':
+    case 'uncovered':
     case 'unfilled':
     case 'granted_without_cover':
       return 'red';
@@ -42,6 +48,7 @@ export function coverStatusTone(status: string): Tone {
     case 'accepted':
       return 'green';
     case 'proposed':
+    case 'calling':
     case 'pending':
       return 'amber';
     case 'declined':

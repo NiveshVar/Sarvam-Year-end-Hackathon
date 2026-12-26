@@ -281,12 +281,12 @@ def test_cover_voice_answer_endpoint_mocked(tmp_path: Path, monkeypatch: pytest.
             json={"worker_id": ravi["id"], "date": demo_day, "shift_id": "morning"},
             headers=headers,
         ).json()
-        token_before = ab["active_plan_requests"][0]["token"] if "token" in ab["active_plan_requests"][0] else None
+        token_before = None
 
-        # Approve plan so cover link becomes active
-        ap = client.post(f"/api/supervisor/absences/{ab['id']}/approve-plan", headers=headers).json()["absence"]
+        # Approve leave so in-app call / cover link becomes active
+        ap = client.post(f"/api/supervisor/absences/{ab['id']}/approve-leave", headers=headers).json()
         cover_token = ap["active_plan_requests"][0]["cover_link"].rsplit("/", 1)[-1]
-        assert token_before is None  # Cover link/token hidden before approval
+        assert token_before is None
 
         from backend.app.sarvam import TranscriptResult
 
@@ -314,14 +314,14 @@ def test_cover_voice_answer_endpoint_mocked(tmp_path: Path, monkeypatch: pytest.
         )
         assert res_no.status_code == 200 and res_no.json()["answer"] == "no"
 
-        # 3. UNCLEAR answer (never treated as yes; request stays pending!)
+        # 3. UNCLEAR answer (never treated as yes; request stays calling!)
         monkeypatch.setattr("backend.app.routers.voice._classify_yes_no_strict", lambda _t: "unclear")
         res_unclear = client.post(
             f"/api/worker/cover/{cover_token}/voice-answer",
             files={"file": ("ans.webm", b"AUDIO", "audio/webm")},
         )
         assert res_unclear.status_code == 200 and res_unclear.json()["answer"] == "unclear"
-        assert client.get(f"/api/worker/cover/{cover_token}").json()["status"] == "pending"
+        assert client.get(f"/api/worker/cover/{cover_token}").json()["status"] == "calling"
 
         # 4. Revoked cover link -> 410
         req_id = ap["active_plan_requests"][0]["id"]

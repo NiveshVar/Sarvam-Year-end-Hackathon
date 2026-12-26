@@ -1,6 +1,6 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { getToken } from './api/client';
+import { getToken, getWorkerToken } from './api/client';
 import { SupervisorLayout } from './components/Layout';
 import { I18nProvider, useI18n } from './i18n/I18nProvider';
 import { AbsenceDetailPage } from './pages/supervisor/AbsenceDetail';
@@ -12,12 +12,20 @@ import { TodayPage } from './pages/supervisor/Today';
 import { WorkersPage } from './pages/supervisor/Workers';
 import { CoverRequestPage } from './pages/worker/CoverRequest';
 import { MyShiftPage } from './pages/worker/MyShift';
+import { WorkerHomePage } from './pages/worker/WorkerHome';
 
 const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   if (!getToken()) {
     return <Navigate to="/login" replace />;
   }
   return <SupervisorLayout>{children}</SupervisorLayout>;
+};
+
+const RequireWorkerAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  if (!getWorkerToken()) {
+    return <Navigate to="/login" replace />;
+  }
+  return <>{children}</>;
 };
 
 const AppRoutes: React.FC = () => {
@@ -45,6 +53,14 @@ const AppRoutes: React.FC = () => {
   return (
     <Routes>
       <Route path="/login" element={<PinLoginPage />} />
+      <Route
+        path="/worker"
+        element={
+          <RequireWorkerAuth>
+            <WorkerHomePage />
+          </RequireWorkerAuth>
+        }
+      />
       <Route path="/w/shift/:token" element={<MyShiftPage />} />
       <Route path="/w/cover/:token" element={<CoverRequestPage />} />
       <Route path="/w/result/:token" element={<CoverRequestPage />} />

@@ -18,6 +18,7 @@ export const WorkersPage: React.FC = () => {
   const [language, setLanguage] = useState('ta');
   const [skillIds, setSkillIds] = useState<string[]>([]);
   const [hasSmartphone, setHasSmartphone] = useState(true);
+  const [workerPin, setWorkerPin] = useState('');
   const [saving, setSaving] = useState(false);
 
   const load = useCallback(async () => {
@@ -48,6 +49,7 @@ export const WorkersPage: React.FC = () => {
     setLanguage(languages[0]?.code || 'ta');
     setSkillIds([]);
     setHasSmartphone(true);
+    setWorkerPin('');
   };
 
   const openEdit = (w: WorkerDTO) => {
@@ -57,6 +59,7 @@ export const WorkersPage: React.FC = () => {
     setLanguage(w.language);
     setSkillIds(w.skill_ids);
     setHasSmartphone(w.has_smartphone);
+    setWorkerPin('');
   };
 
   const toggleSkill = (mid: string) => {
@@ -71,12 +74,27 @@ export const WorkersPage: React.FC = () => {
       if (editing === 'new') {
         await apiRequest('/api/supervisor/workers', {
           method: 'POST',
-          body: JSON.stringify({ name, phone, language, skill_ids: skillIds, has_smartphone: hasSmartphone }),
+          body: JSON.stringify({
+            name,
+            phone,
+            language,
+            skill_ids: skillIds,
+            has_smartphone: hasSmartphone,
+            pin: workerPin,
+          }),
         });
       } else if (editing) {
+        const body: Record<string, unknown> = {
+          name,
+          phone,
+          language,
+          skill_ids: skillIds,
+          has_smartphone: hasSmartphone,
+        };
+        if (workerPin.trim()) body.pin = workerPin.trim();
         await apiRequest(`/api/supervisor/workers/${editing.id}`, {
           method: 'PATCH',
-          body: JSON.stringify({ name, phone, language, skill_ids: skillIds, has_smartphone: hasSmartphone }),
+          body: JSON.stringify(body),
         });
       }
       setEditing(null);
@@ -292,6 +310,23 @@ export const WorkersPage: React.FC = () => {
               />
               <span className="text-sm font-medium">{t('workers.has_smartphone')}</span>
             </label>
+
+            <div>
+              <label htmlFor="w-pin" className="block text-sm font-medium mb-1">
+                {t('voice.worker_pin_label')}
+              </label>
+              <input
+                id="w-pin"
+                type="password"
+                inputMode="numeric"
+                minLength={4}
+                value={workerPin}
+                onChange={(e) => setWorkerPin(e.target.value)}
+                className="input-field"
+                required={editing === 'new'}
+              />
+              <p className="text-xs text-ink/70 mt-1">{t('voice.worker_pin_help')}</p>
+            </div>
 
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setEditing(null)} className="btn-secondary">
