@@ -77,6 +77,7 @@ def supported_language_codes() -> set[str]:
 
 @dataclass(frozen=True)
 class AppConfig:
+    app_env: str
     database_url: str
     supervisor_pin: str
     session_secret: str
@@ -87,14 +88,51 @@ class AppConfig:
     audio_upload_dir: Path
 
 
+_DEFAULT_PINS = {"", "1234", "0000", "changeme", "change-me"}
+_DEFAULT_SECRETS = {"", "dev-only-change-in-env", "change-me-to-a-long-random-string"}
+
+
 def get_config() -> AppConfig:
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    raw_base = os.getenv("PUBLIC_BASE_URL", "").strip() or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    if not raw_base:
+        raw_base = "http://localhost:8000"
     return AppConfig(
+        app_env=app_env,
         database_url=os.getenv("DATABASE_URL", f"sqlite:///{(REPO_ROOT / 'data' / 'shift_fixer.db').as_posix()}"),
         supervisor_pin=os.getenv("SUPERVISOR_PIN", "1234"),
         session_secret=os.getenv("SESSION_SECRET", "dev-only-change-in-env"),
-        public_base_url=os.getenv("PUBLIC_BASE_URL", "http://localhost:8000").rstrip("/"),
+        public_base_url=raw_base.rstrip("/"),
         pin_max_attempts=int(os.getenv("PIN_MAX_ATTEMPTS", "5")),
         pin_lockout_minutes=int(os.getenv("PIN_LOCKOUT_MINUTES", "15")),
         sarvam_api_key=os.getenv("SARVAM_API_KEY", ""),
         audio_upload_dir=Path(os.getenv("AUDIO_UPLOAD_DIR", str(REPO_ROOT / "data" / "uploads"))),
     )
+
+
+def validate_production_config(cfg: AppConfig | None = None) -> None:
+    """Fail fast in production if required secrets or public HTTPS URL are missing or default.
+
+    SARVAM_API_KEY remains optional until Phase 4.
+    """
+    c = cfg or get_config()
+    if c.app_env != "production":
+        return
+
+    errors: list[str] = []
+    pin = c.supervisor_pin.strip()
+    if pin.lower() in _DEFAULT_PINS or len(pin) < 4:
+        errors.append("SUPERVISOR_PIN must be set to a non-default PIN (at least 4 characters).")
+
+    secret = c.session_secret.strip()
+    if secret.lower() in _DEFAULT_SECRETS or "change-me" in secret.lower() or len(secret) < 16:
+        errors.append("SESSION_SECRET must be set to a non-default secret (at least 16 characters).")
+
+    base = c.public_base_url.lower()
+    if not base.startswith("https://") or "localhost" in base or "127.0.0.1" in base:
+        errors.append(
+            "PUBLIC_BASE_URL (or RENDER_EXTERNAL_URL) must be a public https:// URL, not localhost."
+        )
+
+    if errors:
+        raise RuntimeError("Invalid production configuration: " + " ".join(errors))

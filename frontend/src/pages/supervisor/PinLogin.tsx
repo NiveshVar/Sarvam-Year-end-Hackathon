@@ -104,6 +104,8 @@ export const PinLoginPage: React.FC = () => {
             {submitting ? t('labels.loading') : t('auth.sign_in')}
           </button>
         </form>
+
+        <p className="text-xs text-ink/70 border-t border-border pt-3">{t('auth.demo_reset_note')}</p>
       </div>
     </div>
   );

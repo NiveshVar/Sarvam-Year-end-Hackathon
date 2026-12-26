@@ -3,33 +3,70 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from pathlib import Path
+from datetime import date
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
-from backend.app.config import REPO_ROOT, load_languages_config
+from backend.app.config import REPO_ROOT, load_languages_config, today_ist, validate_production_config
 from backend.app.db import Base, get_engine, make_session_factory
 from backend.app.i18n import load_locale
-from backend.app.models import Machine
+from backend.app.models import Assignment, AuditLog, Machine
 from backend.app.routers import supervisor, worker
-from backend.app.seed import seed_demo_data
+from backend.app.seed import reset_demo, seed_demo_data
 
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
 
 
+def ensure_demo_db_ready(db: Session, base_today: date | None = None) -> str:
+    """Seed if DB is empty; reseed automatically if seeded demo dates are in the past.
+
+    Returns one of: 'seeded', 'reseeded_stale', 'kept'.
+    """
+    ref_today = base_today or today_ist()
+    has_machines = db.scalar(select(Machine).limit(1)) is not None
+    if not has_machines:
+        seed_demo_data(db, base_today=ref_today, actor="system:startup")
+        return "seeded"
+
+    last_seed_log = db.scalar(
+        select(AuditLog)
+        .where(AuditLog.action == "demo_seeded")
+        .order_by(AuditLog.id.desc())
+        .limit(1)
+    )
+    seeded_demo_date: date | None = None
+    if last_seed_log and isinstance(last_seed_log.after_json, dict):
+        raw = last_seed_log.after_json.get("demo_date")
+        if isinstance(raw, str):
+            try:
+                seeded_demo_date = date.fromisoformat(raw)
+            except ValueError:
+                seeded_demo_date = None
+
+    if seeded_demo_date is None:
+        max_assign_date = db.scalar(select(func.max(Assignment.date)))
+        seeded_demo_date = max_assign_date
+
+    if seeded_demo_date is not None and seeded_demo_date < ref_today:
+        reset_demo(db, base_today=ref_today, actor="system:auto_reseed")
+        return "reseeded_stale"
+
+    return "kept"
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    validate_production_config()
     engine = get_engine()
     Base.metadata.create_all(engine)
     session_factory = make_session_factory(engine)
     with session_factory() as db:
-        has_machines = db.scalar(select(Machine).limit(1)) is not None
-        if not has_machines:
-            seed_demo_data(db)
-            db.commit()
+        ensure_demo_db_ready(db)
+        db.commit()
     yield
 
 
