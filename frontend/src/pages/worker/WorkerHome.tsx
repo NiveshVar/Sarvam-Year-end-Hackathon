@@ -1,6 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, getWorkerToken, setWorkerToken, workerApiRequest } from '../../api/client';
+import {
+  CalendarIcon,
+  ClockIcon,
+  ListIcon,
+  PhoneIcon,
+  PhoneOffIcon,
+  UserIcon,
+} from '../../components/Icons';
 import { LiveCallPanel, type LiveCallConfig, type LiveTranscriptLine } from '../../components/LiveCallPanel';
 import { StatusBadge, absenceStatusTone } from '../../components/StatusBadge';
 import { useI18n } from '../../i18n/I18nProvider';
@@ -66,6 +74,8 @@ interface ReplyDraft {
   repeat_back_audio_b64: string | null;
 }
 
+type WorkerTab = 'shifts' | 'requests' | 'profile';
+
 function playGentleRingtone(ctx: AudioContext): void {
   try {
     const osc = ctx.createOscillator();
@@ -86,6 +96,7 @@ function playGentleRingtone(ctx: AudioContext): void {
 export const WorkerHomePage: React.FC = () => {
   const { t, lang, languages, setLang } = useI18n();
   const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState<WorkerTab>('shifts');
   const [data, setData] = useState<Dashboard | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -195,7 +206,6 @@ export const WorkerHomePage: React.FC = () => {
     setLiveCoverAnswer(null);
     setLiveCoverConfig(null);
     setError(null);
-    // Try true live two-way Sarvam Voice Agent call first
     try {
       const cfg = await workerApiRequest<LiveCallConfig>(
         `/api/worker/me/calls/${call.id}/live-config?lang=${encodeURIComponent(lang)}`,
@@ -246,9 +256,11 @@ export const WorkerHomePage: React.FC = () => {
     if (messages.length === 0) {
       setError(t('voice.live_call_no_speech'));
       setShowForm(true);
+      setActiveTab('requests');
       return;
     }
     setProcessingVoice(true);
+    setActiveTab('requests');
     try {
       const ext = await workerApiRequest<{
         transcript: string;
@@ -287,7 +299,11 @@ export const WorkerHomePage: React.FC = () => {
     }
   };
 
-  const handleLiveCoverFinished = async (callId: number, messages: LiveTranscriptLine[], vars: Record<string, string>) => {
+  const handleLiveCoverFinished = async (
+    callId: number,
+    messages: LiveTranscriptLine[],
+    vars: Record<string, string>,
+  ) => {
     setLiveCoverConfig(null);
     if (messages.length === 0) {
       setError(t('voice.live_call_no_speech'));
@@ -319,12 +335,18 @@ export const WorkerHomePage: React.FC = () => {
   const startRecording = async (target: 'agent' | 'reply', callId?: number) => {
     if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
       setError(t('voice.mic_unavailable'));
-      if (target === 'agent') setShowForm(true);
+      if (target === 'agent') {
+        setShowForm(true);
+        setActiveTab('requests');
+      }
       return;
     }
     setError(null);
     setNotice(null);
-    if (target === 'agent') setAgentDraft(null);
+    if (target === 'agent') {
+      setAgentDraft(null);
+      setActiveTab('requests');
+    }
     if (target === 'reply') setReplyDraft(null);
 
     try {
@@ -436,6 +458,7 @@ export const WorkerHomePage: React.FC = () => {
       setShowForm(false);
       setFormReason('');
       setNotice(t('worker.absence_reported'));
+      setActiveTab('requests');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('labels.error'));
@@ -507,35 +530,182 @@ export const WorkerHomePage: React.FC = () => {
     });
   };
 
+  const nextShift = data.upcoming_shifts[0] || null;
+  const remainingShifts = data.upcoming_shifts.slice(1);
+  const initial = (data.worker.name || '?').trim().charAt(0).toUpperCase();
+
+  const renderCallAgentActions = () => (
+    <div className="space-y-2">
+      {!liveLeaveConfig && !agentDraft && !showForm && recordingMode !== 'agent' && !processingVoice && (
+        <div className="grid grid-cols-1 gap-2">
+          <button
+            type="button"
+            onClick={() => void handleStartCallAgent()}
+            className="btn-primary w-full text-base gap-2"
+          >
+            <PhoneIcon className="w-5 h-5" />
+            <span>{t('voice.call_agent')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowForm(true);
+              setActiveTab('requests');
+            }}
+            className="btn-secondary w-full text-sm"
+          >
+            {t('voice.use_form_instead')}
+          </button>
+        </div>
+      )}
+
+      {recordingMode === 'agent' && (
+        <div className="card border-danger space-y-2 text-center">
+          <p className="text-sm font-semibold text-danger">{t('voice.call_agent')}...</p>
+          <button type="button" onClick={stopRecording} className="btn-danger w-full">
+            {t('voice.stop_recording')}
+          </button>
+        </div>
+      )}
+
+      {processingVoice && recordingMode === 'none' && !answeredCallId && (
+        <div className="card text-center text-sm font-medium">{t('voice.processing')}</div>
+      )}
+    </div>
+  );
+
+  // Full-screen live call overlay (Leave Fixer)
+  if (liveLeaveConfig) {
+    return (
+      <LiveCallPanel
+        config={liveLeaveConfig}
+        title={t('voice.call_agent')}
+        subtitle={data.worker.name}
+        onFinished={(msgs) => void handleLiveLeaveFinished(msgs)}
+        onError={(msg) => {
+          setLiveLeaveConfig(null);
+          setError(msg);
+          setShowForm(true);
+          setActiveTab('requests');
+        }}
+      />
+    );
+  }
+
+  // Full-screen live call overlay (Shift Fixer incoming cover call)
+  if (liveCoverConfig && incomingCall) {
+    return (
+      <LiveCallPanel
+        config={liveCoverConfig}
+        title={t('app_name')}
+        subtitle={`${incomingCall.date} · ${t(`shifts.${incomingCall.shift_id}`)}`}
+        onFinished={(msgs, vars) => void handleLiveCoverFinished(incomingCall.id, msgs, vars)}
+        onError={(msg) => {
+          setLiveCoverConfig(null);
+          setError(msg);
+        }}
+      />
+    );
+  }
+
+  // Full-screen WhatsApp-style Incoming call overlay (before answering)
+  if (incomingCall && answeredCallId !== incomingCall.id) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('voice.incoming_call')}
+        className="fixed inset-0 z-50 bg-primary text-white flex flex-col justify-between px-6 py-10"
+      >
+        <div className="max-w-md w-full mx-auto text-center space-y-2">
+          <div className="inline-block px-3 py-1 rounded border border-white/40 text-xs font-semibold uppercase tracking-wide">
+            {t('voice.incoming_call')}
+          </div>
+          <h1 className="text-3xl font-bold pt-2">{t('app_name')}</h1>
+          <p className="text-base text-white/85">{t('worker.hello', { name: data.worker.name })}</p>
+        </div>
+
+        <div className="max-w-md w-full mx-auto flex flex-col items-center gap-6">
+          <div className="w-24 h-24 rounded-full bg-surface text-primary border-4 border-white/80 flex items-center justify-center">
+            <PhoneIcon className="w-10 h-10" />
+          </div>
+
+          <div className="w-full bg-surface text-ink border border-border rounded-md p-4 space-y-2 text-center">
+            <div className="text-lg font-bold text-primary">
+              {incomingCall.date} · {t(`shifts.${incomingCall.shift_id}`)}
+            </div>
+            <div className="inline-flex items-center gap-1.5 text-sm text-ink/80">
+              <ClockIcon className="w-4 h-4" />
+              <span>
+                {incomingCall.shift_start_time}–{incomingCall.shift_end_time}
+              </span>
+            </div>
+            {incomingCall.move && (
+              <div className="text-sm font-medium pt-1">
+                {incomingCall.move.from_machine_id
+                  ? `${t(`machines.${incomingCall.move.from_machine_id}`)} → ${t(`machines.${incomingCall.move.to_machine_id}`)}`
+                  : t(`machines.${incomingCall.move.to_machine_id}`)}
+              </div>
+            )}
+          </div>
+          <p className="text-xs text-white/75 text-center">{t('voice.ready_for_calls_note')}</p>
+        </div>
+
+        <div className="max-w-md w-full mx-auto grid grid-cols-2 gap-6 items-start">
+          <button
+            type="button"
+            disabled={callBusy}
+            onClick={() => void respondToCall(incomingCall.id, 'decline', false)}
+            className="flex flex-col items-center gap-2 min-h-[48px] text-white"
+          >
+            <span className="w-16 h-16 rounded-full bg-danger border-2 border-white flex items-center justify-center">
+              <PhoneOffIcon className="w-7 h-7" />
+            </span>
+            <span className="text-sm font-semibold">{t('voice.decline_call')}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={callBusy}
+            onClick={() => void handleAnswerIncoming(incomingCall)}
+            className="flex flex-col items-center gap-2 min-h-[48px] text-white"
+          >
+            <span className="w-16 h-16 rounded-full bg-ok border-2 border-white flex items-center justify-center">
+              <PhoneIcon className="w-7 h-7" />
+            </span>
+            <span className="text-sm font-semibold">{t('voice.answer_call')}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-bg text-ink">
-      <header className="bg-surface border-b border-border">
-        <div className="max-w-md mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-xs font-bold text-primary">{t('app_name')}</div>
-            <h1 className="text-lg font-bold">{t('worker.hello', { name: data.worker.name })}</h1>
+    <div className="min-h-screen bg-bg text-ink flex flex-col">
+      {/* Top Header */}
+      <header className="sticky top-0 z-20 bg-surface border-b border-border">
+        <div className="max-w-md mx-auto px-4 py-3 flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-primary uppercase tracking-wide">{t('app_name')}</div>
+            <h1 className="text-lg font-bold truncate">{t('worker.hello', { name: data.worker.name })}</h1>
           </div>
-          <div className="flex items-center gap-2">
-            <select
-              aria-label={t('labels.language')}
-              value={lang}
-              onChange={(e) => setLang(e.target.value)}
-              className="min-h-[48px] px-2 bg-surface border border-border rounded-md text-xs font-medium"
-            >
-              {languages.map((l) => (
-                <option key={l.code} value={l.code}>
-                  {l.native_name}
-                </option>
-              ))}
-            </select>
-            <button type="button" onClick={logout} className="btn-secondary text-xs">
-              {t('labels.logout')}
-            </button>
-          </div>
+          <select
+            aria-label={t('labels.language')}
+            value={lang}
+            onChange={(e) => setLang(e.target.value)}
+            className="min-h-[48px] px-2.5 bg-surface border border-border rounded-md text-xs font-medium shrink-0"
+          >
+            {languages.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.native_name}
+              </option>
+            ))}
+          </select>
         </div>
       </header>
 
-      <main className="max-w-md mx-auto px-4 py-4 space-y-4">
+      {/* Main Content */}
+      <main className="flex-1 max-w-md w-full mx-auto px-4 py-4 pb-24 space-y-4">
         {error && (
           <div role="alert" className="card border-danger text-danger text-sm">
             {error}
@@ -543,364 +713,468 @@ export const WorkerHomePage: React.FC = () => {
         )}
         {notice && <div className="card border-ok text-ok text-sm font-medium">{notice}</div>}
 
-        {/* Incoming call screen */}
-        {incomingCall && (
+        {/* Post-call / Fallback Incoming Cover Request card */}
+        {incomingCall && answeredCallId === incomingCall.id && (
           <section className="card border-2 border-primary space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-lg font-bold text-primary">{t('voice.incoming_call')}</h2>
+              <h2 className="text-base font-bold text-primary">{t('worker.cover_title')}</h2>
               <StatusBadge label={t('cover_statuses.calling')} tone="amber" />
             </div>
 
-            {answeredCallId !== incomingCall.id ? (
-              <div className="space-y-3">
-                <p className="text-sm">{t('voice.ready_for_calls_note')}</p>
+            <p className="text-sm font-medium leading-snug">{incomingPrompt(incomingCall)}</p>
+            {callTtsUrl && <audio controls autoPlay src={callTtsUrl} className="w-full" />}
+
+            {liveCoverTranscript && !processingVoice && (
+              <div className="p-3 border border-primary rounded-md bg-bg space-y-2">
+                <div className="text-xs font-semibold text-ink/70">{t('voice.heard_label')}</div>
+                <p className="text-sm whitespace-pre-line">{liveCoverTranscript}</p>
+                <p className="text-sm font-semibold">
+                  {liveCoverAnswer === 'yes'
+                    ? t('voice.repeat_yes')
+                    : liveCoverAnswer === 'no'
+                      ? t('voice.repeat_no')
+                      : t('voice.repeat_unclear')}
+                </p>
+                {liveCoverAnswer === 'yes' && (
+                  <button
+                    type="button"
+                    disabled={callBusy}
+                    onClick={() => void respondToCall(incomingCall.id, 'accept', true)}
+                    className="btn-ok w-full"
+                  >
+                    {t('voice.confirm_yes')}
+                  </button>
+                )}
+                {liveCoverAnswer === 'no' && (
+                  <button
+                    type="button"
+                    disabled={callBusy}
+                    onClick={() => void respondToCall(incomingCall.id, 'decline', true)}
+                    className="btn-danger w-full"
+                  >
+                    {t('voice.confirm_no')}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleAnswerIncoming(incomingCall)}
-                  className="btn-ok w-full text-base"
+                  className="btn-secondary w-full"
                 >
-                  {t('voice.answer_call')}
+                  {t('voice.try_again')}
                 </button>
               </div>
-            ) : liveCoverConfig ? (
-              <LiveCallPanel
-                config={liveCoverConfig}
-                title={t('voice.incoming_call')}
-                onFinished={(msgs, vars) => void handleLiveCoverFinished(incomingCall.id, msgs, vars)}
-                onError={(msg) => {
-                  setLiveCoverConfig(null);
-                  setError(msg);
-                }}
-              />
-            ) : (
-              <div className="space-y-3">
-                <p className="text-base font-medium leading-snug">{incomingPrompt(incomingCall)}</p>
-                {callTtsUrl && <audio controls autoPlay src={callTtsUrl} className="w-full" />}
-
-                {liveCoverTranscript && !processingVoice && (
-                  <div className="p-3 border border-primary rounded-md bg-bg space-y-2">
-                    <div className="text-xs font-semibold text-ink/70">{t('voice.heard_label')}</div>
-                    <p className="text-sm whitespace-pre-line">{liveCoverTranscript}</p>
-                    <p className="text-sm font-semibold">
-                      {liveCoverAnswer === 'yes'
-                        ? t('voice.repeat_yes')
-                        : liveCoverAnswer === 'no'
-                          ? t('voice.repeat_no')
-                          : t('voice.repeat_unclear')}
-                    </p>
-                    {liveCoverAnswer === 'yes' && (
-                      <button
-                        type="button"
-                        disabled={callBusy}
-                        onClick={() => void respondToCall(incomingCall.id, 'accept', true)}
-                        className="btn-ok w-full"
-                      >
-                        {t('voice.confirm_yes')}
-                      </button>
-                    )}
-                    {liveCoverAnswer === 'no' && (
-                      <button
-                        type="button"
-                        disabled={callBusy}
-                        onClick={() => void respondToCall(incomingCall.id, 'decline', true)}
-                        className="btn-danger w-full"
-                      >
-                        {t('voice.confirm_no')}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void handleAnswerIncoming(incomingCall)}
-                      className="btn-secondary w-full"
-                    >
-                      {t('voice.try_again')}
-                    </button>
-                  </div>
-                )}
-
-                {recordingMode === 'reply' ? (
-                  <button type="button" onClick={stopRecording} className="btn-danger w-full">
-                    {t('voice.stop_recording')}
-                  </button>
-                ) : processingVoice ? (
-                  <div className="text-sm text-center font-medium">{t('voice.processing')}</div>
-                ) : replyDraft ? (
-                  <div className="p-3 border border-primary rounded-md bg-bg space-y-2">
-                    <div className="text-xs font-semibold text-ink/70">{t('voice.heard_label')}</div>
-                    <p className="text-sm">{replyDraft.transcript}</p>
-                    <p className="text-sm font-semibold">{replyDraft.repeat_back_text}</p>
-                    {replyDraft.repeat_back_audio_b64 && (
-                      <audio
-                        controls
-                        autoPlay
-                        className="w-full"
-                        src={`data:audio/mpeg;base64,${replyDraft.repeat_back_audio_b64}`}
-                      />
-                    )}
-                    {replyDraft.answer === 'yes' && (
-                      <button
-                        type="button"
-                        disabled={callBusy}
-                        onClick={() => void respondToCall(incomingCall.id, 'accept', true)}
-                        className="btn-ok w-full"
-                      >
-                        {t('voice.confirm_yes')}
-                      </button>
-                    )}
-                    {replyDraft.answer === 'no' && (
-                      <button
-                        type="button"
-                        disabled={callBusy}
-                        onClick={() => void respondToCall(incomingCall.id, 'decline', true)}
-                        className="btn-danger w-full"
-                      >
-                        {t('voice.confirm_no')}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => void startRecording('reply', incomingCall.id)}
-                      className="btn-secondary w-full"
-                    >
-                      {t('voice.try_again')}
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void startRecording('reply', incomingCall.id)}
-                    className="btn-primary w-full"
-                  >
-                    {t('voice.speak_answer')}
-                  </button>
-                )}
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={callBusy}
-                    onClick={() => void respondToCall(incomingCall.id, 'accept', false)}
-                    className="btn-ok w-full text-sm"
-                  >
-                    {t('worker.accept')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={callBusy}
-                    onClick={() => void respondToCall(incomingCall.id, 'decline', false)}
-                    className="btn-danger w-full text-sm"
-                  >
-                    {t('voice.decline_call')}
-                  </button>
-                </div>
-              </div>
             )}
-          </section>
-        )}
 
-        {/* Ready for calls toggle */}
-        <section className="card space-y-2">
-          <button
-            type="button"
-            onClick={() => void handleToggleReady()}
-            className={readyCalls ? 'btn-ok w-full text-sm' : 'btn-secondary w-full text-sm'}
-          >
-            {readyCalls ? t('voice.ready_for_calls_on') : t('voice.ready_for_calls')}
-          </button>
-          <p className="text-xs text-ink/70">{t('voice.ready_for_calls_note')}</p>
-        </section>
-
-        {/* Call agent / typed leave request */}
-        <section className="space-y-2">
-          {liveLeaveConfig && (
-            <LiveCallPanel
-              config={liveLeaveConfig}
-              title={t('voice.call_agent')}
-              onFinished={(msgs) => void handleLiveLeaveFinished(msgs)}
-              onError={(msg) => {
-                setLiveLeaveConfig(null);
-                setError(msg);
-                setShowForm(true);
-              }}
-            />
-          )}
-
-          {!liveLeaveConfig && !agentDraft && !showForm && recordingMode !== 'agent' && !processingVoice && (
-            <div className="grid grid-cols-1 gap-2">
-              <button type="button" onClick={() => void handleStartCallAgent()} className="btn-primary w-full text-base">
-                {t('voice.call_agent')}
-              </button>
-              <button type="button" onClick={() => setShowForm(true)} className="btn-secondary w-full text-sm">
-                {t('voice.use_form_instead')}
-              </button>
-            </div>
-          )}
-
-          {recordingMode === 'agent' && (
-            <div className="card border-danger space-y-2 text-center">
-              <p className="text-sm font-semibold text-danger">{t('voice.call_agent')}...</p>
+            {recordingMode === 'reply' ? (
               <button type="button" onClick={stopRecording} className="btn-danger w-full">
                 {t('voice.stop_recording')}
               </button>
-            </div>
-          )}
-
-          {processingVoice && recordingMode === 'none' && !answeredCallId && (
-            <div className="card text-center text-sm font-medium">{t('voice.processing')}</div>
-          )}
-
-          {agentDraft && (
-            <form onSubmit={(e) => void submitLeaveRequest(e, true)} className="card border-primary space-y-3">
-              <h2 className="text-base font-bold text-primary">{t('voice.understood_label')}</h2>
-              <div className="p-2 border border-border rounded bg-bg text-sm">
+            ) : processingVoice ? (
+              <div className="text-sm text-center font-medium">{t('voice.processing')}</div>
+            ) : replyDraft ? (
+              <div className="p-3 border border-primary rounded-md bg-bg space-y-2">
                 <div className="text-xs font-semibold text-ink/70">{t('voice.heard_label')}</div>
-                <p className="whitespace-pre-line">{agentDraft.transcript}</p>
+                <p className="text-sm">{replyDraft.transcript}</p>
+                <p className="text-sm font-semibold">{replyDraft.repeat_back_text}</p>
+                {replyDraft.repeat_back_audio_b64 && (
+                  <audio
+                    controls
+                    autoPlay
+                    className="w-full"
+                    src={`data:audio/mpeg;base64,${replyDraft.repeat_back_audio_b64}`}
+                  />
+                )}
+                {replyDraft.answer === 'yes' && (
+                  <button
+                    type="button"
+                    disabled={callBusy}
+                    onClick={() => void respondToCall(incomingCall.id, 'accept', true)}
+                    className="btn-ok w-full"
+                  >
+                    {t('voice.confirm_yes')}
+                  </button>
+                )}
+                {replyDraft.answer === 'no' && (
+                  <button
+                    type="button"
+                    disabled={callBusy}
+                    onClick={() => void respondToCall(incomingCall.id, 'decline', true)}
+                    className="btn-danger w-full"
+                  >
+                    {t('voice.confirm_no')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void startRecording('reply', incomingCall.id)}
+                  className="btn-secondary w-full"
+                >
+                  {t('voice.try_again')}
+                </button>
               </div>
-              <p className="text-sm font-medium">
-                {agentDraft.ready_to_confirm ? agentDraft.readback_text : t('voice.ask_missing')}
-              </p>
-              {agentDraft.readback_audio_b64 && (
-                <audio
-                  controls
-                  autoPlay
-                  className="w-full"
-                  src={`data:audio/mpeg;base64,${agentDraft.readback_audio_b64}`}
-                />
+            ) : !liveCoverTranscript ? (
+              <button
+                type="button"
+                onClick={() => void startRecording('reply', incomingCall.id)}
+                className="btn-primary w-full"
+              >
+                {t('voice.speak_answer')}
+              </button>
+            ) : null}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={callBusy}
+                onClick={() => void respondToCall(incomingCall.id, 'accept', false)}
+                className="btn-ok w-full text-sm"
+              >
+                {t('worker.accept')}
+              </button>
+              <button
+                type="button"
+                disabled={callBusy}
+                onClick={() => void respondToCall(incomingCall.id, 'decline', false)}
+                className="btn-danger w-full text-sm"
+              >
+                {t('voice.decline_call')}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 1: SHIFTS */}
+        {activeTab === 'shifts' && (
+          <div className="space-y-4">
+            {/* Compact Ready for calls bar */}
+            <section className="card flex items-center justify-between gap-3 py-3">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold">
+                  {readyCalls ? t('voice.ready_for_calls_on') : t('voice.ready_for_calls')}
+                </div>
+                <p className="text-xs text-ink/70 truncate">{t('voice.ready_for_calls_note')}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleToggleReady()}
+                className={readyCalls ? 'btn-ok text-xs shrink-0 px-3' : 'btn-secondary text-xs shrink-0 px-3'}
+              >
+                {readyCalls ? t('labels.active') : t('voice.ready_for_calls')}
+              </button>
+            </section>
+
+            {/* Next Shift Spotlight */}
+            {nextShift ? (
+              <section className="card border-l-4 border-l-primary space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-primary">
+                    {t('voice.next_shift')}
+                  </span>
+                  {nextShift.absence_status && (
+                    <StatusBadge
+                      label={t(`absence_statuses.${nextShift.absence_status}`)}
+                      tone={absenceStatusTone(nextShift.absence_status)}
+                    />
+                  )}
+                </div>
+                <div className="text-xl font-bold">{nextShift.date}</div>
+                <div className="flex items-center gap-1.5 text-sm text-ink/85">
+                  <ClockIcon className="w-4 h-4 text-primary" />
+                  <span>
+                    {t(`shifts.${nextShift.shift_id}`)} ({nextShift.shift_start_time}–{nextShift.shift_end_time})
+                  </span>
+                </div>
+                <div className="text-base font-semibold text-primary pt-1">
+                  {t(`machines.${nextShift.machine_id}`)}
+                </div>
+              </section>
+            ) : (
+              <div className="card text-sm text-ink/70">{t('worker.no_upcoming_shifts')}</div>
+            )}
+
+            {/* Quick Call Agent / Apply Leave */}
+            {renderCallAgentActions()}
+
+            {/* Remaining upcoming shifts */}
+            {remainingShifts.length > 0 && (
+              <section className="space-y-2">
+                <h2 className="text-sm font-semibold text-primary">{t('worker.my_shifts')}</h2>
+                <div className="space-y-2">
+                  {remainingShifts.map((s) => (
+                    <div key={s.assignment_id} className="card space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-base">{s.date}</span>
+                        {s.absence_status && (
+                          <StatusBadge
+                            label={t(`absence_statuses.${s.absence_status}`)}
+                            tone={absenceStatusTone(s.absence_status)}
+                          />
+                        )}
+                      </div>
+                      <div className="text-sm text-ink/80">
+                        {t(`shifts.${s.shift_id}`)} ({s.shift_start_time}–{s.shift_end_time})
+                      </div>
+                      <div className="text-sm font-medium text-primary">{t(`machines.${s.machine_id}`)}</div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: REQUESTS */}
+        {activeTab === 'requests' && (
+          <div className="space-y-4">
+            {renderCallAgentActions()}
+
+            {agentDraft && (
+              <form onSubmit={(e) => void submitLeaveRequest(e, true)} className="card border-primary space-y-3">
+                <h2 className="text-base font-bold text-primary">{t('voice.understood_label')}</h2>
+                <div className="p-2.5 border border-border rounded bg-bg text-sm max-h-40 overflow-y-auto">
+                  <div className="text-xs font-semibold text-ink/70 mb-1">{t('voice.heard_label')}</div>
+                  <p className="whitespace-pre-line">{agentDraft.transcript}</p>
+                </div>
+                <p className="text-sm font-medium">
+                  {agentDraft.ready_to_confirm ? agentDraft.readback_text : t('voice.ask_missing')}
+                </p>
+                {agentDraft.readback_audio_b64 && (
+                  <audio
+                    controls
+                    autoPlay
+                    className="w-full"
+                    src={`data:audio/mpeg;base64,${agentDraft.readback_audio_b64}`}
+                  />
+                )}
+                <div>
+                  <label className="block text-sm font-medium mb-1">{t('absence.date')}</label>
+                  <input
+                    type="date"
+                    value={formDate}
+                    onChange={(e) => setFormDate(e.target.value)}
+                    className="input-field text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">{t('absence.shift')}</label>
+                  <select
+                    value={formShift}
+                    onChange={(e) => setFormShift(e.target.value)}
+                    className="input-field text-sm"
+                  >
+                    <option value="morning">{t('shifts.morning')}</option>
+                    <option value="afternoon">{t('shifts.afternoon')}</option>
+                    <option value="night">{t('shifts.night')}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">{t('worker.reason_optional')}</label>
+                  <input
+                    type="text"
+                    value={formReason}
+                    onChange={(e) => setFormReason(e.target.value)}
+                    className="input-field text-sm"
+                  />
+                </div>
+                <button type="submit" disabled={callBusy} className="btn-ok w-full">
+                  {t('voice.confirm_and_send')}
+                </button>
+                <button type="button" onClick={() => void handleStartCallAgent()} className="btn-secondary w-full">
+                  {t('voice.try_again')}
+                </button>
+              </form>
+            )}
+
+            {showForm && (
+              <form onSubmit={(e) => void submitLeaveRequest(e, false)} className="card border-danger space-y-3">
+                <h2 className="text-base font-bold">{t('worker.report_title')}</h2>
+                <div>
+                  <label className="block text-sm font-medium mb-1">{t('absence.date')}</label>
+                  <input
+                    type="date"
+                    value={formDate}
+                    onChange={(e) => setFormDate(e.target.value)}
+                    className="input-field text-sm"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">{t('absence.shift')}</label>
+                  <select
+                    value={formShift}
+                    onChange={(e) => setFormShift(e.target.value)}
+                    className="input-field text-sm"
+                  >
+                    <option value="morning">{t('shifts.morning')}</option>
+                    <option value="afternoon">{t('shifts.afternoon')}</option>
+                    <option value="night">{t('shifts.night')}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium mb-1">{t('worker.reason_optional')}</label>
+                  <input
+                    type="text"
+                    value={formReason}
+                    onChange={(e) => setFormReason(e.target.value)}
+                    className="input-field text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => setShowForm(false)} className="btn-secondary w-full">
+                    {t('labels.cancel')}
+                  </button>
+                  <button type="submit" disabled={callBusy} className="btn-danger w-full">
+                    {t('worker.submit_absence')}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <section className="space-y-2">
+              <h2 className="text-sm font-semibold text-primary">{t('voice.my_leave_requests')}</h2>
+              {data.absences.length === 0 ? (
+                <div className="card text-sm text-ink/70">{t('voice.no_leave_requests')}</div>
+              ) : (
+                <div className="space-y-2">
+                  {data.absences.map((ab) => (
+                    <div key={ab.id} className="card flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-sm">
+                        <div className="font-semibold">{ab.date}</div>
+                        <div className="text-ink/80">{t(`shifts.${ab.shift_id}`)}</div>
+                        {ab.reason && <div className="text-xs text-ink/70 mt-0.5">{ab.reason}</div>}
+                      </div>
+                      <StatusBadge label={t(`absence_statuses.${ab.status}`)} tone={absenceStatusTone(ab.status)} />
+                    </div>
+                  ))}
+                </div>
               )}
-              <div>
-                <label className="block text-sm font-medium mb-1">{t('absence.date')}</label>
-                <input
-                  type="date"
-                  value={formDate}
-                  onChange={(e) => setFormDate(e.target.value)}
-                  className="input-field text-sm"
-                  required
-                />
+            </section>
+          </div>
+        )}
+
+        {/* TAB 3: PROFILE */}
+        {activeTab === 'profile' && (
+          <div className="space-y-4">
+            <section className="card flex items-center gap-4">
+              <div className="w-14 h-14 rounded-full bg-primary text-white flex items-center justify-center text-xl font-bold shrink-0">
+                {initial}
               </div>
+              <div className="min-w-0">
+                <div className="text-lg font-bold truncate">{data.worker.name}</div>
+                <div className="text-sm text-ink/75">{data.worker.phone}</div>
+              </div>
+            </section>
+
+            <section className="card space-y-3">
               <div>
-                <label className="block text-sm font-medium mb-1">{t('absence.shift')}</label>
+                <label htmlFor="profile-lang" className="block text-sm font-semibold mb-1.5">
+                  {t('labels.language')}
+                </label>
                 <select
-                  value={formShift}
-                  onChange={(e) => setFormShift(e.target.value)}
+                  id="profile-lang"
+                  value={lang}
+                  onChange={(e) => setLang(e.target.value)}
                   className="input-field text-sm"
                 >
-                  <option value="morning">{t('shifts.morning')}</option>
-                  <option value="afternoon">{t('shifts.afternoon')}</option>
-                  <option value="night">{t('shifts.night')}</option>
+                  {languages.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.native_name}
+                    </option>
+                  ))}
                 </select>
               </div>
-              <div>
-                <label className="block text-sm font-medium mb-1">{t('worker.reason_optional')}</label>
-                <input
-                  type="text"
-                  value={formReason}
-                  onChange={(e) => setFormReason(e.target.value)}
-                  className="input-field text-sm"
-                />
-              </div>
-              <button type="submit" disabled={callBusy} className="btn-ok w-full">
-                {t('voice.confirm_and_send')}
-              </button>
-              <button type="button" onClick={() => void handleStartCallAgent()} className="btn-secondary w-full">
-                {t('voice.try_again')}
-              </button>
-            </form>
-          )}
 
-          {showForm && (
-            <form onSubmit={(e) => void submitLeaveRequest(e, false)} className="card border-danger space-y-3">
-              <h2 className="text-base font-bold">{t('worker.report_title')}</h2>
-              <div>
-                <label className="block text-sm font-medium mb-1">{t('absence.date')}</label>
-                <input
-                  type="date"
-                  value={formDate}
-                  onChange={(e) => setFormDate(e.target.value)}
-                  className="input-field text-sm"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium mb-1">{t('absence.shift')}</label>
-                <select
-                  value={formShift}
-                  onChange={(e) => setFormShift(e.target.value)}
-                  className="input-field text-sm"
+              <div className="border-t border-border pt-3 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => void handleToggleReady()}
+                  className={readyCalls ? 'btn-ok w-full text-sm' : 'btn-secondary w-full text-sm'}
                 >
-                  <option value="morning">{t('shifts.morning')}</option>
-                  <option value="afternoon">{t('shifts.afternoon')}</option>
-                  <option value="night">{t('shifts.night')}</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium mb-1">{t('worker.reason_optional')}</label>
-                <input
-                  type="text"
-                  value={formReason}
-                  onChange={(e) => setFormReason(e.target.value)}
-                  className="input-field text-sm"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => setShowForm(false)} className="btn-secondary w-full">
-                  {t('labels.cancel')}
+                  {readyCalls ? t('voice.ready_for_calls_on') : t('voice.ready_for_calls')}
                 </button>
-                <button type="submit" disabled={callBusy} className="btn-danger w-full">
-                  {t('worker.submit_absence')}
+                <p className="text-xs text-ink/70">{t('voice.ready_for_calls_note')}</p>
+              </div>
+            </section>
+
+            <section className="card space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-primary">{t('worker.my_shifts')}</h2>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('shifts')}
+                  className="text-xs font-semibold text-primary underline min-h-[48px] px-1"
+                >
+                  {t('voice.tab_shifts')}
                 </button>
               </div>
-            </form>
-          )}
-        </section>
-
-        {/* My leave requests */}
-        <section className="space-y-2">
-          <h2 className="text-base font-semibold text-primary">{t('voice.my_leave_requests')}</h2>
-          {data.absences.length === 0 ? (
-            <div className="card text-sm text-ink/70">{t('voice.no_leave_requests')}</div>
-          ) : (
-            <div className="space-y-2">
-              {data.absences.map((ab) => (
-                <div key={ab.id} className="card flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-sm">
-                    <div className="font-semibold">{ab.date}</div>
-                    <div>{t(`shifts.${ab.shift_id}`)}</div>
+              {nextShift ? (
+                <div className="text-sm space-y-0.5">
+                  <div className="font-semibold">
+                    {nextShift.date} · {t(`shifts.${nextShift.shift_id}`)}
                   </div>
-                  <StatusBadge label={t(`absence_statuses.${ab.status}`)} tone={absenceStatusTone(ab.status)} />
+                  <div className="text-ink/80">
+                    {nextShift.shift_start_time}–{nextShift.shift_end_time} · {t(`machines.${nextShift.machine_id}`)}
+                  </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </section>
+              ) : (
+                <p className="text-sm text-ink/70">{t('worker.no_upcoming_shifts')}</p>
+              )}
+            </section>
 
-        {/* My shifts */}
-        <section className="space-y-2">
-          <h2 className="text-base font-semibold text-primary">{t('worker.my_shifts')}</h2>
-          {data.upcoming_shifts.length === 0 ? (
-            <div className="card text-sm text-ink/70">{t('worker.no_upcoming_shifts')}</div>
-          ) : (
-            <div className="space-y-2">
-              {data.upcoming_shifts.map((s) => (
-                <div key={s.assignment_id} className="card space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-base">{s.date}</span>
-                    {s.absence_status && (
-                      <StatusBadge
-                        label={t(`absence_statuses.${s.absence_status}`)}
-                        tone={absenceStatusTone(s.absence_status)}
-                      />
-                    )}
-                  </div>
-                  <div className="text-sm">
-                    {t(`shifts.${s.shift_id}`)} ({s.shift_start_time}–{s.shift_end_time})
-                  </div>
-                  <div className="text-sm font-medium text-primary">{t(`machines.${s.machine_id}`)}</div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
+            <button type="button" onClick={logout} className="btn-secondary w-full text-danger border-danger">
+              {t('labels.logout')}
+            </button>
+          </div>
+        )}
       </main>
+
+      {/* Bottom Tab Navigation */}
+      <nav
+        aria-label="Worker navigation"
+        className="fixed bottom-0 inset-x-0 z-20 bg-surface border-t border-border"
+      >
+        <div className="max-w-md mx-auto grid grid-cols-3">
+          <button
+            type="button"
+            onClick={() => setActiveTab('shifts')}
+            className={`flex flex-col items-center justify-center gap-1 min-h-[58px] text-xs font-semibold border-t-2 ${
+              activeTab === 'shifts'
+                ? 'border-primary text-primary bg-bg/60'
+                : 'border-transparent text-ink/70'
+            }`}
+          >
+            <CalendarIcon className="w-5 h-5" />
+            <span>{t('voice.tab_shifts')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('requests')}
+            className={`flex flex-col items-center justify-center gap-1 min-h-[58px] text-xs font-semibold border-t-2 ${
+              activeTab === 'requests'
+                ? 'border-primary text-primary bg-bg/60'
+                : 'border-transparent text-ink/70'
+            }`}
+          >
+            <ListIcon className="w-5 h-5" />
+            <span>{t('voice.tab_requests')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className={`flex flex-col items-center justify-center gap-1 min-h-[58px] text-xs font-semibold border-t-2 ${
+              activeTab === 'profile'
+                ? 'border-primary text-primary bg-bg/60'
+                : 'border-transparent text-ink/70'
+            }`}
+          >
+            <UserIcon className="w-5 h-5" />
+            <span>{t('voice.tab_profile')}</span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 };

@@ -333,6 +333,11 @@
     "live_call_end": "End call",
     "live_call_you": "You",
     "live_call_agent": "Agent",
-    "live_call_no_speech": "No speech captured. You can call again or use the form below."
+    "live_call_no_speech": "No speech captured. You can call again or use the form below.",
+    "tab_shifts": "Shifts",
+    "tab_requests": "Requests",
+    "tab_profile": "Profile",
+    "next_shift": "Next shift",
+    "call_transcript": "Live transcript"
   }
 }

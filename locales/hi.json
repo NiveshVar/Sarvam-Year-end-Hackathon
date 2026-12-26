@@ -333,6 +333,11 @@
     "live_call_end": "कॉल काटें",
     "live_call_you": "आप",
     "live_call_agent": "एजेंट",
-    "live_call_no_speech": "कोई आवाज़ दर्ज नहीं हुई। फिर से कॉल करें या नीचे दिया फॉर्म उपयोग करें।"
+    "live_call_no_speech": "कोई आवाज़ दर्ज नहीं हुई। फिर से कॉल करें या नीचे दिया फॉर्म उपयोग करें।",
+    "tab_shifts": "शिफ्ट",
+    "tab_requests": "अनुरोध",
+    "tab_profile": "प्रोफ़ाइल",
+    "next_shift": "अगली शिफ्ट",
+    "call_transcript": "लाइव बातचीत"
   }
 }
