@@ -86,6 +86,28 @@ class AppConfig:
     pin_lockout_minutes: int
     sarvam_api_key: str
     audio_upload_dir: Path
+    sarvam_va_api_key: str
+    sarvam_va_org_id: str
+    sarvam_va_workspace_id: str
+    sarvam_va_app_id: str
+    sarvam_va_app_version: int
+    sarvam_va_connection_id: str
+    sarvam_va_agent_phone: str
+    sarvam_va_webhook_secret: str
+
+    @property
+    def voice_agent_configured(self) -> bool:
+        return all(
+            [
+                self.sarvam_va_api_key.strip(),
+                self.sarvam_va_org_id.strip(),
+                self.sarvam_va_workspace_id.strip(),
+                self.sarvam_va_app_id.strip(),
+                self.sarvam_va_connection_id.strip(),
+                self.sarvam_va_agent_phone.strip(),
+                len(self.sarvam_va_webhook_secret.strip()) >= 16,
+            ]
+        )
 
 
 _DEFAULT_PINS = {"", "1234", "0000", "changeme", "change-me"}
@@ -107,6 +129,14 @@ def get_config() -> AppConfig:
         pin_lockout_minutes=int(os.getenv("PIN_LOCKOUT_MINUTES", "15")),
         sarvam_api_key=os.getenv("SARVAM_API_KEY", ""),
         audio_upload_dir=Path(os.getenv("AUDIO_UPLOAD_DIR", str(REPO_ROOT / "data" / "uploads"))),
+        sarvam_va_api_key=os.getenv("SARVAM_VA_API_KEY", ""),
+        sarvam_va_org_id=os.getenv("SARVAM_VA_ORG_ID", ""),
+        sarvam_va_workspace_id=os.getenv("SARVAM_VA_WORKSPACE_ID", ""),
+        sarvam_va_app_id=os.getenv("SARVAM_VA_APP_ID", ""),
+        sarvam_va_app_version=int(os.getenv("SARVAM_VA_APP_VERSION", "1")),
+        sarvam_va_connection_id=os.getenv("SARVAM_VA_CONNECTION_ID", ""),
+        sarvam_va_agent_phone=os.getenv("SARVAM_VA_AGENT_PHONE", ""),
+        sarvam_va_webhook_secret=os.getenv("SARVAM_VA_WEBHOOK_SECRET", ""),
     )
 
 

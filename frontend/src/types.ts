@@ -127,6 +127,16 @@ export interface CoverRequestDTO {
   cancellation_notified_at: string | null;
   needs_cancellation_notice: boolean;
   confirmed_on_supervisor_device: boolean;
+  confirmed_via_call?: boolean;
+  latest_call?: {
+    id: number;
+    attempt_id: string;
+    status: string;
+    answer: 'yes' | 'no' | 'unclear' | null;
+    language_name: string;
+    created_at: string;
+    completed_at: string | null;
+  } | null;
   expires_at: string;
   revoked_at: string | null;
   responded_at: string | null;

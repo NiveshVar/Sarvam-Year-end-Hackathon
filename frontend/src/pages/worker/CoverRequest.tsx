@@ -10,6 +10,7 @@ export interface WorkerCoverData {
   status: string;
   cancelled_reason: string | null;
   confirmed_on_supervisor_device: boolean;
+  confirmed_via_call?: boolean;
   expires_at: string;
   responded_at: string | null;
   date: string;
@@ -184,6 +185,9 @@ export const CoverRequestPage: React.FC = () => {
 
           {data.confirmed_on_supervisor_device && (
             <StatusBadge label={t('labels.confirmed_on_supervisor_device')} tone="amber" />
+          )}
+          {data.confirmed_via_call && (
+            <StatusBadge label={t('voice.confirmed_via_call')} tone="green" />
           )}
 
           <div className="border-t border-border pt-3 space-y-1 text-sm">

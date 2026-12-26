@@ -260,6 +260,13 @@
     "mic_unavailable": "Microphone is not available. Please use the form below.",
     "translate_button": "Translate transcript",
     "translating": "Translating...",
-    "play_readback": "Play read-back"
+    "play_readback": "Play read-back",
+    "call_worker": "Call worker",
+    "calling": "Starting call...",
+    "confirmed_via_call": "Confirmed via phone call",
+    "call_initiated": "Call placed",
+    "call_answer_yes": "Call answer: Yes",
+    "call_answer_no": "Call answer: No",
+    "call_answer_unclear": "Call unclear — follow up via WhatsApp or device"
   }
 }

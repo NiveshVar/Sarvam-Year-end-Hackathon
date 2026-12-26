@@ -62,6 +62,7 @@ def _serialize_cover_for_worker(req: CoverRequest, absence: Absence, shifts_map:
         "status": req.status,
         "cancelled_reason": req.cancelled_reason,
         "confirmed_on_supervisor_device": req.confirmed_on_supervisor_device,
+        "confirmed_via_call": req.confirmed_via_call,
         "expires_at": req.expires_at.isoformat() + "Z",
         "responded_at": (req.responded_at.isoformat() + "Z") if req.responded_at else None,
         "date": absence.date.isoformat(),

@@ -17,6 +17,31 @@ export const AbsenceDetailPage: React.FC = () => {
   const [translatedText, setTranslatedText] = useState<string | null>(null);
   const [translating, setTranslating] = useState(false);
   const [translateError, setTranslateError] = useState<string | null>(null);
+  const [voiceAgentEnabled, setVoiceAgentEnabled] = useState(false);
+
+  useEffect(() => {
+    apiRequest<{ configured: boolean }>('/api/supervisor/voice-agent/status')
+      .then((res) => setVoiceAgentEnabled(Boolean(res.configured)))
+      .catch(() => setVoiceAgentEnabled(false));
+  }, []);
+
+  const handleCallWorker = async (requestId: number) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ absence: AbsenceDetailDTO }>(
+        `/api/supervisor/cover-requests/${requestId}/call`,
+        { method: 'POST' },
+      );
+      setDetail(res.absence);
+      setNotice(t('voice.call_initiated'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('labels.error'));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -323,6 +348,29 @@ export const AbsenceDetailPage: React.FC = () => {
                     {req.confirmed_on_supervisor_device && (
                       <StatusBadge label={t('labels.confirmed_on_supervisor_device')} tone="amber" />
                     )}
+                    {req.confirmed_via_call && (
+                      <StatusBadge label={t('voice.confirmed_via_call')} tone="green" />
+                    )}
+                    {req.latest_call && (
+                      <StatusBadge
+                        label={
+                          req.latest_call.answer === 'yes'
+                            ? t('voice.call_answer_yes')
+                            : req.latest_call.answer === 'no'
+                              ? t('voice.call_answer_no')
+                              : req.latest_call.answer === 'unclear'
+                                ? t('voice.call_answer_unclear')
+                                : t('voice.call_initiated')
+                        }
+                        tone={
+                          req.latest_call.answer === 'yes'
+                            ? 'green'
+                            : req.latest_call.answer === 'no'
+                              ? 'red'
+                              : 'amber'
+                        }
+                      />
+                    )}
                   </div>
                 </div>
 
@@ -332,6 +380,16 @@ export const AbsenceDetailPage: React.FC = () => {
 
                 {req.status === 'pending' && (
                   <div className="flex flex-wrap gap-2">
+                    {voiceAgentEnabled && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleCallWorker(req.id)}
+                        className="btn-primary text-sm"
+                      >
+                        {busy ? t('voice.calling') : t('voice.call_worker')}
+                      </button>
+                    )}
                     {req.whatsapp_cover && (
                       <a
                         href={req.whatsapp_cover.url}

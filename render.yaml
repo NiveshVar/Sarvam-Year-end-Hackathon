@@ -27,3 +27,20 @@ services:
         value: "5"
       - key: PIN_LOCKOUT_MINUTES
         value: "15"
+      # Optional Sarvam Voice Agents outbound calling (see docs/voice_agent_prompt.md)
+      - key: SARVAM_VA_API_KEY
+        sync: false
+      - key: SARVAM_VA_ORG_ID
+        sync: false
+      - key: SARVAM_VA_WORKSPACE_ID
+        sync: false
+      - key: SARVAM_VA_APP_ID
+        sync: false
+      - key: SARVAM_VA_APP_VERSION
+        value: "1"
+      - key: SARVAM_VA_CONNECTION_ID
+        sync: false
+      - key: SARVAM_VA_AGENT_PHONE
+        sync: false
+      - key: SARVAM_VA_WEBHOOK_SECRET
+        sync: false

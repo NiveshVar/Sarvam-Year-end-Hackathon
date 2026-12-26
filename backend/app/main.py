@@ -15,7 +15,7 @@ from backend.app.config import REPO_ROOT, load_languages_config, today_ist, vali
 from backend.app.db import Base, get_engine, make_session_factory
 from backend.app.i18n import load_locale
 from backend.app.models import Assignment, AuditLog, Machine
-from backend.app.routers import supervisor, voice, worker
+from backend.app.routers import supervisor, voice, voice_agent, worker
 from backend.app.seed import reset_demo, seed_demo_data
 
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
@@ -69,6 +69,11 @@ async def lifespan(_app: FastAPI):
             cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(absences)").fetchall()}
             if "transcript_translations" not in cols:
                 conn.exec_driver_sql("ALTER TABLE absences ADD COLUMN transcript_translations JSON")
+            cr_cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(cover_requests)").fetchall()}
+            if "confirmed_via_call" not in cr_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE cover_requests ADD COLUMN confirmed_via_call BOOLEAN NOT NULL DEFAULT 0"
+                )
     session_factory = make_session_factory(engine)
     with session_factory() as db:
         ensure_demo_db_ready(db)
@@ -80,6 +85,7 @@ app = FastAPI(title="Shift Fixer", version="0.4.0", lifespan=lifespan)
 app.include_router(supervisor.router)
 app.include_router(worker.router)
 app.include_router(voice.router)
+app.include_router(voice_agent.router)
 
 
 @app.get("/api/health")

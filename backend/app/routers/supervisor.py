@@ -157,6 +157,20 @@ def _serialize_cover_request(req: CoverRequest, absence: Absence, sup_lang: str,
             and req.cancellation_notified_at is None
         ),
         "confirmed_on_supervisor_device": req.confirmed_on_supervisor_device,
+        "confirmed_via_call": req.confirmed_via_call,
+        "latest_call": (
+            {
+                "id": req.calls[0].id,
+                "attempt_id": req.calls[0].attempt_id,
+                "status": req.calls[0].status,
+                "answer": req.calls[0].answer,
+                "language_name": req.calls[0].language_name,
+                "created_at": req.calls[0].created_at.isoformat() + "Z",
+                "completed_at": (req.calls[0].completed_at.isoformat() + "Z") if req.calls[0].completed_at else None,
+            }
+            if req.calls
+            else None
+        ),
         "expires_at": req.expires_at.isoformat() + "Z",
         "revoked_at": (req.revoked_at.isoformat() + "Z") if req.revoked_at else None,
         "responded_at": (req.responded_at.isoformat() + "Z") if req.responded_at else None,

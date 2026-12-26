@@ -176,6 +176,7 @@ class CoverRequest(Base):
     cancelled_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     cancellation_notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     confirmed_on_supervisor_device: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    confirmed_via_call: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     token: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
@@ -184,10 +185,34 @@ class CoverRequest(Base):
 
     absence: Mapped[Absence] = relationship("Absence", back_populates="cover_requests")
     worker_asked: Mapped[Worker] = relationship("Worker", lazy="joined")
+    calls: Mapped[list["CoverCall"]] = relationship(
+        "CoverCall", back_populates="cover_request", cascade="all, delete-orphan", order_by="CoverCall.id.desc()"
+    )
 
     def is_link_active(self, now: datetime | None = None) -> bool:
         ref = now or utcnow_naive()
         return self.revoked_at is None and self.expires_at > ref
+
+
+class CoverCall(Base):
+    """Tracks an outbound Sarvam Voice Agents phone call for a CoverRequest."""
+
+    __tablename__ = "cover_calls"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cover_request_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("cover_requests.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    attempt_id: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    phone_number: Mapped[str] = mapped_column(String(32), nullable=False)
+    language_name: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="initiated")
+    answer: Mapped[str | None] = mapped_column(String(16), nullable=True)  # yes | no | unclear
+    raw_webhook: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow_naive)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    cover_request: Mapped[CoverRequest] = relationship("CoverRequest", back_populates="calls")
 
 
 class PinAttempt(Base):

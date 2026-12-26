@@ -260,6 +260,13 @@
     "mic_unavailable": "माइक उपलब्ध नहीं है। कृपया नीचे दिए गए फॉर्म का उपयोग करें।",
     "translate_button": "अनुवाद करें",
     "translating": "अनुवाद हो रहा है...",
-    "play_readback": "वापस सुनें"
+    "play_readback": "वापस सुनें",
+    "call_worker": "कर्मचारी को कॉल करें",
+    "calling": "कॉल शुरू हो रही है...",
+    "confirmed_via_call": "फोन कॉल पर पुष्टि की गई",
+    "call_initiated": "कॉल शुरू की गई",
+    "call_answer_yes": "कॉल जवाब: हाँ",
+    "call_answer_no": "कॉल जवाब: नहीं",
+    "call_answer_unclear": "कॉल स्पष्ट नहीं — व्हाट्सएप या डिवाइस पर संपर्क करें"
   }
 }
