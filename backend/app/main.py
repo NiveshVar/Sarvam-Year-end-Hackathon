@@ -14,7 +14,7 @@ from backend.app.config import REPO_ROOT, load_languages_config
 from backend.app.db import Base, get_engine, make_session_factory
 from backend.app.i18n import load_locale
 from backend.app.models import Machine
-from backend.app.routers import supervisor
+from backend.app.routers import supervisor, worker
 from backend.app.seed import seed_demo_data
 
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
@@ -33,8 +33,9 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Shift Fixer", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Shift Fixer", version="0.3.0", lifespan=lifespan)
 app.include_router(supervisor.router)
+app.include_router(worker.router)
 
 
 @app.get("/api/health")

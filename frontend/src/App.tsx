@@ -10,6 +10,8 @@ import { RosterPage } from './pages/supervisor/Roster';
 import { SetupPage } from './pages/supervisor/Setup';
 import { TodayPage } from './pages/supervisor/Today';
 import { WorkersPage } from './pages/supervisor/Workers';
+import { CoverRequestPage } from './pages/worker/CoverRequest';
+import { MyShiftPage } from './pages/worker/MyShift';
 
 const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   if (!getToken()) {
@@ -43,6 +45,9 @@ const AppRoutes: React.FC = () => {
   return (
     <Routes>
       <Route path="/login" element={<PinLoginPage />} />
+      <Route path="/w/shift/:token" element={<MyShiftPage />} />
+      <Route path="/w/cover/:token" element={<CoverRequestPage />} />
+      <Route path="/w/result/:token" element={<CoverRequestPage />} />
       <Route
         path="/supervisor"
         element={
