@@ -1,0 +1,49 @@
+import React from 'react';
+
+type Tone = 'green' | 'amber' | 'red' | 'neutral';
+
+const TONE_CLASSES: Record<Tone, string> = {
+  green: 'border-ok text-ok bg-surface',
+  amber: 'border-warn text-warn bg-surface',
+  red: 'border-danger text-danger bg-surface',
+  neutral: 'border-border text-ink bg-bg',
+};
+
+export const StatusBadge: React.FC<{ label: string; tone?: Tone }> = ({ label, tone = 'neutral' }) => {
+  return (
+    <span className={`inline-flex items-center px-2.5 py-1 text-xs font-semibold border rounded ${TONE_CLASSES[tone]}`}>
+      {label}
+    </span>
+  );
+};
+
+export function absenceStatusTone(status: string): Tone {
+  switch (status) {
+    case 'confirmed':
+      return 'green';
+    case 'asking':
+    case 'awaiting_approval':
+    case 'planning':
+    case 'needs_clarification':
+    case 'reported':
+      return 'amber';
+    case 'unfilled':
+      return 'red';
+    default:
+      return 'neutral';
+  }
+}
+
+export function coverStatusTone(status: string): Tone {
+  switch (status) {
+    case 'accepted':
+      return 'green';
+    case 'pending':
+      return 'amber';
+    case 'declined':
+    case 'expired':
+      return 'red';
+    default:
+      return 'neutral';
+  }
+}
