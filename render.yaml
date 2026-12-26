@@ -44,3 +44,5 @@ services:
         sync: false
       - key: SARVAM_VA_WEBHOOK_SECRET
         sync: false
+      - key: TEST_CALL_NUMBER
+        sync: false

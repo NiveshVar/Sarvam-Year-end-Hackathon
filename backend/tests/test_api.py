@@ -1,9 +1,8 @@
-"""API tests for Phase 2 supervisor endpoints, PIN rate limiting, links, and locales."""
+"""API tests for Phase 2 supervisor endpoints, approval-first outreach, auto-confirm, and PIN rate limit."""
 
 from __future__ import annotations
 
-import os
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -68,31 +67,21 @@ def test_locales_endpoint_and_exact_key_parity(client: TestClient) -> None:
 
 
 def test_supervisor_auth_and_pin_rate_limiting(client: TestClient) -> None:
-    # Unauthenticated access rejected
     assert client.get("/api/supervisor/board").status_code == 401
-
-    # 2 wrong attempts -> 401, 3rd wrong attempt -> 429 lockout
     assert client.post("/api/supervisor/login", json={"pin": "0000"}).status_code == 401
     assert client.post("/api/supervisor/login", json={"pin": "1111"}).status_code == 401
     locked = client.post("/api/supervisor/login", json={"pin": "2222"})
-    assert locked.status_code == 429
-    assert "Retry-After" in locked.headers
-
-    # Even the correct PIN is blocked while locked out!
+    assert locked.status_code == 429 and "Retry-After" in locked.headers
     assert client.post("/api/supervisor/login", json={"pin": "4321"}).status_code == 429
 
 
 def test_supervisor_full_demo_via_api_and_device_confirmation(client: TestClient) -> None:
     headers = _auth_header(client)
 
-    # Board shows tomorrow's morning shift with 4 staffed machines
     board = client.get("/api/supervisor/board?date=2026-12-27", headers=headers)
     assert board.status_code == 200
-    bdata = board.json()
-    assert len(bdata["machines"]) == 4
-    assert len(bdata["shifts"]) == 3
+    assert len(board.json()["machines"]) == 4 and len(board.json()["shifts"]) == 3
 
-    # Workers CRUD + portal link issue/revoke
     workers = client.get("/api/supervisor/workers", headers=headers).json()
     assert len(workers) == 10
     ravi = next(w for w in workers if w["name"] == "Ravi")
@@ -105,37 +94,54 @@ def test_supervisor_full_demo_via_api_and_device_confirmation(client: TestClient
     rev = client.post(f"/api/supervisor/portal-links/{new_link.json()['id']}/revoke", headers=headers)
     assert rev.status_code == 200 and rev.json()["revoked_at"] is not None
 
-    # Report Ravi absent -> Kumar direct cover
-    ab_res = client.post(
+    # Report Ravi absent -> awaiting_plan_approval; WhatsApp links HIDDEN, device reply BLOCKED
+    ab = client.post(
         "/api/supervisor/absences",
         json={"worker_id": ravi["id"], "date": "2026-12-27", "shift_id": "morning", "reason": "fever"},
         headers=headers,
+    ).json()
+    assert ab["status"] == "awaiting_plan_approval"
+    kumar_req = ab["active_plan_requests"][0]
+    assert kumar_req["worker_asked_id"] == kumar["id"]
+    assert kumar_req["whatsapp_cover"] is None
+    assert (
+        client.post(
+            f"/api/supervisor/cover-requests/{kumar_req['id']}/device-respond",
+            json={"decision": "accept"},
+            headers=headers,
+        ).status_code
+        == 400
     )
-    assert ab_res.status_code == 201
-    ab = ab_res.json()
+
+    # Approve plan -> asking, WhatsApp link now available!
+    ap = client.post(f"/api/supervisor/absences/{ab['id']}/approve-plan", headers=headers)
+    assert ap.status_code == 200 and ap.json()["approved"] is True
+    ab = ap.json()["absence"]
     assert ab["status"] == "asking"
-    assert len(ab["active_plan_requests"]) == 1
-    assert ab["active_plan_requests"][0]["worker_asked_id"] == kumar["id"]
     assert "wa.me/" in ab["active_plan_requests"][0]["whatsapp_cover"]["url"]
 
-    # Kumar declines on supervisor device -> Selvi (ta) + Manoj (hi) swap proposed!
-    kumar_req_id = ab["active_plan_requests"][0]["id"]
+    # Kumar declines -> needs_decision (NO auto-replan!)
     dec = client.post(
-        f"/api/supervisor/cover-requests/{kumar_req_id}/device-respond",
+        f"/api/supervisor/cover-requests/{kumar_req['id']}/device-respond",
         json={"decision": "decline"},
         headers=headers,
     )
-    assert dec.status_code == 200
-    assert dec.json()["confirmed_on_supervisor_device"] is True
-    swap_reqs = dec.json()["absence"]["active_plan_requests"]
+    assert dec.status_code == 200 and dec.json()["confirmed_on_supervisor_device"] is True
+    assert dec.json()["absence"]["status"] == "needs_decision"
+
+    # Supervisor clicks "Find another worker" -> proposes Selvi + Manoj swap
+    replan = client.post(f"/api/supervisor/absences/{ab['id']}/replan", headers=headers).json()
+    assert replan["status"] == "awaiting_plan_approval"
+    swap_reqs = replan["active_plan_requests"]
     assert {r["worker_asked_id"] for r in swap_reqs} == {selvi["id"], manoj["id"]}
 
-    # Verify Manoj's WhatsApp message is in Hindi (contains Devanagari)
-    manoj_req = next(r for r in swap_reqs if r["worker_asked_id"] == manoj["id"])
+    # Approve swap plan -> Hindi WhatsApp link available for Manoj!
+    replan_ap = client.post(f"/api/supervisor/absences/{ab['id']}/approve-plan", headers=headers).json()["absence"]
+    manoj_req = next(r for r in replan_ap["active_plan_requests"] if r["worker_asked_id"] == manoj["id"])
     assert "नमस्ते Manoj" in manoj_req["whatsapp_cover"]["text"]
 
-    # Both accept
-    for sr in swap_reqs:
+    # Both accept -> AUTO-CONFIRMED (no second approval!)
+    for sr in replan_ap["active_plan_requests"]:
         resp = client.post(
             f"/api/supervisor/cover-requests/{sr['id']}/device-respond",
             json={"decision": "accept"},
@@ -143,23 +149,23 @@ def test_supervisor_full_demo_via_api_and_device_confirmation(client: TestClient
         )
         assert resp.status_code == 200
 
-    # Approve plan
-    app_res = client.post(f"/api/supervisor/absences/{ab['id']}/approve", headers=headers)
-    assert app_res.status_code == 200
-    assert app_res.json()["approved"] is True
-    assert app_res.json()["absence"]["status"] == "confirmed"
+    final_ab = client.get(f"/api/supervisor/absences/{ab['id']}", headers=headers).json()
+    assert final_ab["status"] == "confirmed"
 
-    # Setup + Audit + Reset demo
     upd = client.put("/api/supervisor/settings", json={"supervisor_language": "ta"}, headers=headers)
     assert upd.status_code == 200 and upd.json()["supervisor_language"] == "ta"
 
     logs = client.get("/api/supervisor/audit-logs", headers=headers)
-    assert logs.status_code == 200 and len(logs.json()) >= 5
+    assert logs.status_code == 200 and len(logs.json()) >= 6
 
-    # Roster warning when assigning worker with insufficient rest
     warn = client.post(
         "/api/supervisor/roster",
-        json={"date": "2026-12-27", "shift_id": "morning", "machine_id": "ring_frame_1", "worker_id": next(w["id"] for w in workers if w["name"] == "Sunita")},
+        json={
+            "date": "2026-12-27",
+            "shift_id": "morning",
+            "machine_id": "ring_frame_1",
+            "worker_id": next(w["id"] for w in workers if w["name"] == "Sunita"),
+        },
         headers=headers,
     )
     assert warn.status_code == 201
@@ -171,7 +177,5 @@ def test_supervisor_full_demo_via_api_and_device_confirmation(client: TestClient
 
 def test_spa_routes_served_by_fastapi(client: TestClient) -> None:
     r = client.get("/login")
-    assert r.status_code == 200
-    assert "Shift Fixer" in r.text
-    r_api_404 = client.get("/api/does-not-exist")
-    assert r_api_404.status_code == 404
+    assert r.status_code == 200 and "Shift Fixer" in r.text
+    assert client.get("/api/does-not-exist").status_code == 404

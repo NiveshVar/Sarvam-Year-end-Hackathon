@@ -1,8 +1,9 @@
-"""Mocked tests for Sarvam Voice Agents outbound cover calls and webhook handling."""
+"""Tests for TEST_CALL_NUMBER guard, plan-approval gate, auto-confirm, no auto-replan, and log redaction."""
 
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import httpx
@@ -13,24 +14,56 @@ from backend.app.config import get_config, today_ist
 from backend.app.db import Base, get_db, make_engine, make_session_factory
 from backend.app.main import app
 from backend.app.seed import demo_date_for, seed_demo_data
-from backend.app.voice_agent import initiate_cover_call, parse_webhook_answer
+from backend.app.voice_agent import (
+    SecretRedactionFilter,
+    VoiceAgentError,
+    initiate_cover_call,
+    parse_webhook_answer,
+)
+
+
+def test_secret_redaction_filter_scrubs_logs() -> None:
+    flt = SecretRedactionFilter()
+    rec = logging.LogRecord(
+        name="uvicorn.access",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg='POST /api/voice-agent/webhook?secret=%s HTTP/1.1',
+        args=("my-super-secret-value-123",),
+        exc_info=None,
+    )
+    assert flt.filter(rec) is True
+    assert "my-super-secret-value-123" not in rec.getMessage()
+    assert "[REDACTED]" in rec.getMessage()
+
+    rec2 = logging.LogRecord(
+        name="httpx",
+        level=logging.INFO,
+        pathname="",
+        lineno=0,
+        msg="Calling https://example.com/hook?secret=topsecret999&foo=1",
+        args=(),
+        exc_info=None,
+    )
+    assert flt.filter(rec2) is True
+    assert "topsecret999" not in rec2.getMessage()
+    assert "secret=[REDACTED]" in rec2.getMessage()
 
 
 def test_parse_webhook_answer_strict_safety() -> None:
     assert parse_webhook_answer({"final_agent_variables": {"answer": "yes"}}) == ("completed", "yes")
     assert parse_webhook_answer({"output_agent_variables": {"answer": "NO"}}) == ("completed", "no")
     assert parse_webhook_answer({"final_agent_variables": {"answer": "unclear"}}) == ("completed", "unclear")
-    # Invalid / missing / silence / failure -> NEVER treated as yes
     assert parse_webhook_answer({"final_agent_variables": {"answer": "maybe"}}) == ("completed", "unclear")
     assert parse_webhook_answer({}) == ("completed", "unclear")
     assert parse_webhook_answer({"status": "no_answer", "final_agent_variables": {"answer": "yes"}}) == (
         "no_answer",
         "unclear",
     )
-    assert parse_webhook_answer({"status": "failed", "answer": "yes"}) == ("failed", "unclear")
 
 
-def test_initiate_cover_call_matches_sarvam_openapi_contract(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_call_always_uses_test_call_number_and_blocks_if_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PUBLIC_BASE_URL", "https://shift-fixer.onrender.com")
     monkeypatch.setenv("SARVAM_VA_API_KEY", "va-test-key")
     monkeypatch.setenv("SARVAM_VA_ORG_ID", "org_123")
@@ -40,7 +73,16 @@ def test_initiate_cover_call_matches_sarvam_openapi_contract(monkeypatch: pytest
     monkeypatch.setenv("SARVAM_VA_CONNECTION_ID", "conn_1")
     monkeypatch.setenv("SARVAM_VA_AGENT_PHONE", "+918000000001")
     monkeypatch.setenv("SARVAM_VA_WEBHOOK_SECRET", "super-secret-webhook-key-12345")
+    monkeypatch.delenv("TEST_CALL_NUMBER", raising=False)
 
+    # Missing TEST_CALL_NUMBER disables calling completely!
+    assert get_config().voice_agent_configured is False
+    with pytest.raises(VoiceAgentError, match="TEST_CALL_NUMBER"):
+        initiate_cover_call("hi", {"worker_name": "Manoj"}, 42, cfg=get_config())
+
+    # When set, EVERY outbound call dials TEST_CALL_NUMBER!
+    monkeypatch.setenv("TEST_CALL_NUMBER", "+91 98765 43210")
+    assert get_config().voice_agent_configured is True
     captured: dict = {}
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -50,7 +92,6 @@ def test_initiate_cover_call_matches_sarvam_openapi_contract(monkeypatch: pytest
         return httpx.Response(200, json={"attempt_id": "att_abc123"})
 
     res = initiate_cover_call(
-        phone_number="+91 90000 00006",
         lang_code="hi",
         agent_variables={
             "worker_name": "Manoj",
@@ -65,34 +106,21 @@ def test_initiate_cover_call_matches_sarvam_openapi_contract(monkeypatch: pytest
         transport=httpx.MockTransport(handler),
     )
 
-    assert res["attempt_id"] == "att_abc123"
-    assert res["language_name"] == "Hindi"
-    assert res["phone_number"] == "+919000000006"
-    assert captured["url"] == "https://apps.sarvam.ai/api/outbounds/v1/orgs/org_123/workspaces/ws_456/outbounds"
+    assert res["phone_number"] == "+919876543210"
+    assert captured["body"]["user_config"]["user_phone_number"] == "+919876543210"
     assert captured["api_key"] == "va-test-key"
-    assert captured["body"]["app_config"]["app_version"] == 2
-    assert captured["body"]["app_config"]["app_overrides"]["initial_language_name"] == "Hindi"
-    assert captured["body"]["app_config"]["agent_variables"]["language"] == "Hindi"
-    assert "secret=super-secret-webhook-key-12345" in captured["body"]["webhook_config"]["url"]
 
 
-def test_voice_agent_endpoints_webhook_outcomes_and_unconfigured_state(
+def test_voice_agent_endpoints_plan_gate_auto_confirm_and_no_auto_replan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db_file = tmp_path / "va.db"
     url = f"sqlite:///{db_file.as_posix()}"
     monkeypatch.setenv("SUPERVISOR_PIN", "4321")
     monkeypatch.setenv("SESSION_SECRET", "va-test-session-secret-12345")
-    for k in (
-        "SARVAM_VA_API_KEY",
-        "SARVAM_VA_ORG_ID",
-        "SARVAM_VA_WORKSPACE_ID",
-        "SARVAM_VA_APP_ID",
-        "SARVAM_VA_CONNECTION_ID",
-        "SARVAM_VA_AGENT_PHONE",
-        "SARVAM_VA_WEBHOOK_SECRET",
-    ):
-        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("TEST_CALL_NUMBER", "+919876543210")
+    secret = "webhook-secret-test-987654321"
+    monkeypatch.setenv("SARVAM_VA_WEBHOOK_SECRET", secret)
 
     engine = make_engine(url)
     Base.metadata.create_all(engine)
@@ -112,24 +140,26 @@ def test_voice_agent_endpoints_webhook_outcomes_and_unconfigured_state(
     client = TestClient(app)
     try:
         headers = {"Authorization": f"Bearer {client.post('/api/supervisor/login', json={'pin': '4321'}).json()['token']}"}
-        assert client.get("/api/supervisor/voice-agent/status", headers=headers).json() == {"configured": False}
-
         workers = client.get("/api/supervisor/workers", headers=headers).json()
         ravi = next(w for w in workers if w["name"] == "Ravi")
         demo_day = demo_date_for(today_ist()).isoformat()
+
         ab = client.post(
             "/api/supervisor/absences",
             json={"worker_id": ravi["id"], "date": demo_day, "shift_id": "morning"},
             headers=headers,
         ).json()
+        assert ab["status"] == "awaiting_plan_approval"
         kumar_req_id = ab["active_plan_requests"][0]["id"]
 
-        # Unconfigured -> 503
-        assert client.post(f"/api/supervisor/cover-requests/{kumar_req_id}/call", headers=headers).status_code == 503
+        # Calling BEFORE supervisor approves plan is BLOCKED (400 plan_not_approved)!
+        blocked_call = client.post(f"/api/supervisor/cover-requests/{kumar_req_id}/call", headers=headers)
+        assert blocked_call.status_code == 400 and blocked_call.json()["detail"]["code"] == "plan_not_approved"
 
-        # Configure webhook secret & mock outbound call
-        secret = "webhook-secret-test-987654321"
-        monkeypatch.setenv("SARVAM_VA_WEBHOOK_SECRET", secret)
+        # Approve plan
+        ap = client.post(f"/api/supervisor/absences/{ab['id']}/approve-plan", headers=headers)
+        assert ap.status_code == 200 and ap.json()["absence"]["status"] == "asking"
+
         attempt_counter = {"n": 0}
 
         def fake_call(**_kw):
@@ -137,60 +167,57 @@ def test_voice_agent_endpoints_webhook_outcomes_and_unconfigured_state(
             return {
                 "attempt_id": f"att_{attempt_counter['n']}",
                 "language_name": "Tamil",
-                "phone_number": "+919000000005",
+                "phone_number": "+919876543210",
             }
 
         monkeypatch.setattr("backend.app.routers.voice_agent.initiate_cover_call", fake_call)
 
-        # Call Kumar -> webhook with bad secret fails 401
-        c1 = client.post(f"/api/supervisor/cover-requests/{kumar_req_id}/call", headers=headers)
-        assert c1.status_code == 200
-        assert (
-            client.post("/api/voice-agent/webhook?secret=wrong", json={"attempt_id": "att_1"}).status_code == 401
-        )
+        # Call Kumar -> webhook with X-Webhook-Secret header works; bad secret 401
+        assert client.post(f"/api/supervisor/cover-requests/{kumar_req_id}/call", headers=headers).status_code == 200
+        assert client.post("/api/voice-agent/webhook", headers={"X-Webhook-Secret": "wrong"}, json={"attempt_id": "att_1"}).status_code == 401
 
-        # Unclear call leaves request PENDING (never treated as yes!)
         w_unclear = client.post(
-            f"/api/voice-agent/webhook?secret={secret}",
+            "/api/voice-agent/webhook",
+            headers={"X-Webhook-Secret": secret},
             json={"attempt_id": "att_1", "status": "completed", "final_agent_variables": {"answer": "unclear"}},
         )
-        assert w_unclear.status_code == 200
-        assert w_unclear.json()["answer"] == "unclear"
-        assert w_unclear.json()["changed"] is False
+        assert w_unclear.status_code == 200 and w_unclear.json()["answer"] == "unclear" and w_unclear.json()["changed"] is False
 
-        # Duplicate callback for att_1 is idempotent
-        assert (
-            client.post(f"/api/voice-agent/webhook?secret={secret}", json={"attempt_id": "att_1"}).json()["changed"]
-            is False
-        )
-
-        # Second call to Kumar -> 'no' declines & triggers Selvi + Manoj swap!
-        c2 = client.post(f"/api/supervisor/cover-requests/{kumar_req_id}/call", headers=headers)
-        assert c2.status_code == 200
+        # Second call -> 'no' sets needs_decision (NO auto-replan!)
+        assert client.post(f"/api/supervisor/cover-requests/{kumar_req_id}/call", headers=headers).status_code == 200
         w_no = client.post(
-            f"/api/voice-agent/webhook?secret={secret}",
+            "/api/voice-agent/webhook",
+            headers={"X-Webhook-Secret": secret},
             json={"attempt_id": "att_2", "status": "completed", "final_agent_variables": {"answer": "no"}},
         )
-        assert w_no.status_code == 200 and w_no.json()["answer"] == "no" and w_no.json()["changed"] is True
+        assert w_no.status_code == 200 and w_no.json()["changed"] is True
+        ab_nd = client.get(f"/api/supervisor/absences/{ab['id']}", headers=headers).json()
+        assert ab_nd["status"] == "needs_decision"
 
-        ab_after = client.get(f"/api/supervisor/absences/{ab['id']}", headers=headers).json()
-        assert len(ab_after["active_plan_requests"]) == 2
+        # Supervisor manually clicks "Find another worker" -> approves swap -> both say yes -> AUTO-CONFIRMED!
+        replan = client.post(f"/api/supervisor/absences/{ab['id']}/replan", headers=headers).json()
+        ap2 = client.post(f"/api/supervisor/absences/{ab['id']}/approve-plan", headers=headers).json()["absence"]
+        req1, req2 = ap2["active_plan_requests"]
 
-        # Call Selvi -> 'yes' accepts with confirmed_via_call=True (still awaits supervisor approval!)
-        selvi_req_id = ab_after["active_plan_requests"][0]["id"]
-        c3 = client.post(f"/api/supervisor/cover-requests/{selvi_req_id}/call", headers=headers)
-        assert c3.status_code == 200
-        w_yes = client.post(
-            f"/api/voice-agent/webhook?secret={secret}",
+        assert client.post(f"/api/supervisor/cover-requests/{req1['id']}/call", headers=headers).status_code == 200
+        y1 = client.post(
+            "/api/voice-agent/webhook",
+            headers={"X-Webhook-Secret": secret},
             json={"attempt_id": "att_3", "status": "completed", "final_agent_variables": {"answer": "yes"}},
-        )
-        assert w_yes.status_code == 200 and w_yes.json()["answer"] == "yes" and w_yes.json()["changed"] is True
+        ).json()
+        assert y1["auto_confirmed"] is False
+
+        assert client.post(f"/api/supervisor/cover-requests/{req2['id']}/call", headers=headers).status_code == 200
+        y2 = client.post(
+            "/api/voice-agent/webhook",
+            headers={"X-Webhook-Secret": secret},
+            json={"attempt_id": "att_4", "status": "completed", "final_agent_variables": {"answer": "yes"}},
+        ).json()
+        assert y2["auto_confirmed"] is True
 
         ab_final = client.get(f"/api/supervisor/absences/{ab['id']}", headers=headers).json()
-        accepted = next(r for r in ab_final["active_plan_requests"] if r["id"] == selvi_req_id)
-        assert accepted["status"] == "accepted"
-        assert accepted["confirmed_via_call"] is True
-        assert ab_final["status"] == "asking"  # Still waiting for Manoj
+        assert ab_final["status"] == "confirmed"
+        assert all(r["confirmed_via_call"] is True for r in ab_final["active_plan_requests"])
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

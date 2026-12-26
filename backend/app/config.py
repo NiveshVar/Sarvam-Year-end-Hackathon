@@ -94,6 +94,7 @@ class AppConfig:
     sarvam_va_connection_id: str
     sarvam_va_agent_phone: str
     sarvam_va_webhook_secret: str
+    test_call_number: str
 
     @property
     def voice_agent_configured(self) -> bool:
@@ -105,6 +106,7 @@ class AppConfig:
                 self.sarvam_va_app_id.strip(),
                 self.sarvam_va_connection_id.strip(),
                 self.sarvam_va_agent_phone.strip(),
+                self.test_call_number.strip(),
                 len(self.sarvam_va_webhook_secret.strip()) >= 16,
             ]
         )
@@ -137,6 +139,7 @@ def get_config() -> AppConfig:
         sarvam_va_connection_id=os.getenv("SARVAM_VA_CONNECTION_ID", ""),
         sarvam_va_agent_phone=os.getenv("SARVAM_VA_AGENT_PHONE", ""),
         sarvam_va_webhook_secret=os.getenv("SARVAM_VA_WEBHOOK_SECRET", ""),
+        test_call_number=os.getenv("TEST_CALL_NUMBER", ""),
     )
 
 

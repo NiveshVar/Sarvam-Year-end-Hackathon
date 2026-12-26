@@ -5,7 +5,7 @@ import { useI18n } from '../../i18n/I18nProvider';
 import type { MachineDTO, WorkerDTO } from '../../types';
 
 export const WorkersPage: React.FC = () => {
-  const { t, languages, langLabel } = useI18n();
+  const { t, languages } = useI18n();
   const [workers, setWorkers] = useState<WorkerDTO[]>([]);
   const [machines, setMachines] = useState<MachineDTO[]>([]);
   const [loading, setLoading] = useState(true);
@@ -159,7 +159,6 @@ export const WorkersPage: React.FC = () => {
                       label={w.active ? t('labels.active') : t('labels.inactive')}
                       tone={w.active ? 'green' : 'neutral'}
                     />
-                    <StatusBadge label={langLabel(w.language)} tone="neutral" />
                     <StatusBadge
                       label={w.has_smartphone ? t('labels.smartphone') : t('labels.no_smartphone')}
                       tone={w.has_smartphone ? 'neutral' : 'amber'}

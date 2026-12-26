@@ -15,13 +15,17 @@
     "reported": "Reported",
     "needs_clarification": "Needs clarification",
     "planning": "Planning",
+    "awaiting_plan_approval": "Approve plan to contact",
     "asking": "Asking workers",
     "awaiting_approval": "Awaiting approval",
+    "needs_decision": "Needs supervisor choice",
     "confirmed": "Confirmed",
+    "granted_without_cover": "Leave granted (no cover)",
     "unfilled": "Unfilled",
     "cancelled": "Cancelled"
   },
   "cover_statuses": {
+    "proposed": "Awaiting plan approval",
     "pending": "Pending reply",
     "accepted": "Accepted",
     "declined": "Declined",
@@ -267,6 +271,21 @@
     "call_initiated": "Call placed",
     "call_answer_yes": "Call answer: Yes",
     "call_answer_no": "Call answer: No",
-    "call_answer_unclear": "Call unclear — follow up via WhatsApp or device"
+    "call_answer_unclear": "Call unclear — follow up via WhatsApp or device",
+    "confirmed_via_voice_screen": "Confirmed by voice",
+    "approve_plan_to_contact": "Approve plan to contact workers",
+    "plan_approved_notice": "Plan approved. You can now call, share on WhatsApp, or record replies.",
+    "find_another_worker": "Find another worker",
+    "grant_leave_without_cover": "Grant leave without cover",
+    "leave_granted_notice": "Leave granted without cover. Gap stays visible on the board.",
+    "auto_confirmed_notice": "All workers accepted. Hard rules passed and the roster was updated automatically.",
+    "speak_answer": "Answer by voice (Yes / No)",
+    "repeat_yes": "You said Yes. Please confirm to accept this shift.",
+    "repeat_no": "You said No. Please confirm to decline this shift.",
+    "repeat_unclear": "Sorry, that was not clear. Please speak again or tap Accept or Decline.",
+    "confirm_yes": "Confirm Yes",
+    "confirm_no": "Confirm No",
+    "try_again": "Speak again",
+    "plan_pending_supervisor": "Waiting for supervisor to approve this plan before contacting workers."
   }
 }

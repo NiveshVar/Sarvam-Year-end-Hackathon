@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { ApiError, apiRequest } from '../../api/client';
 import { StatusBadge, coverStatusTone } from '../../components/StatusBadge';
@@ -11,6 +11,7 @@ export interface WorkerCoverData {
   cancelled_reason: string | null;
   confirmed_on_supervisor_device: boolean;
   confirmed_via_call?: boolean;
+  confirmed_via_voice_screen?: boolean;
   expires_at: string;
   responded_at: string | null;
   date: string;
@@ -21,6 +22,13 @@ export interface WorkerCoverData {
   move: { from_machine_id: string | null; to_machine_id: string } | null;
   current_machine_ids: string[];
   worker: { id: number; name: string; language: string };
+}
+
+interface VoiceAnswerDraft {
+  transcript: string;
+  answer: 'yes' | 'no' | 'unclear';
+  repeat_back_text: string;
+  repeat_back_audio_b64: string | null;
 }
 
 export const CoverRequestPage: React.FC = () => {
@@ -35,9 +43,18 @@ export const CoverRequestPage: React.FC = () => {
   const [ttsUrl, setTtsUrl] = useState<string | null>(null);
   const [ttsError, setTtsError] = useState<string | null>(null);
 
+  // In-app voice yes/no screen state
+  const [recording, setRecording] = useState(false);
+  const [processingVoice, setProcessingVoice] = useState(false);
+  const [voiceDraft, setVoiceDraft] = useState<VoiceAnswerDraft | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+
   useEffect(() => {
     return () => {
       if (ttsUrl) URL.revokeObjectURL(ttsUrl);
+      if (streamRef.current) streamRef.current.getTracks().forEach((tr) => tr.stop());
     };
   }, [ttsUrl]);
 
@@ -71,7 +88,7 @@ export const CoverRequestPage: React.FC = () => {
       setData(res);
       setLang(res.worker.language);
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 410 || err.status === 403)) {
         setInvalidLink(true);
       } else {
         setError(err instanceof Error ? err.message : t('labels.error'));
@@ -85,7 +102,7 @@ export const CoverRequestPage: React.FC = () => {
     void load();
   }, [load]);
 
-  const respond = async (decision: 'accept' | 'decline') => {
+  const respond = async (decision: 'accept' | 'decline', viaVoiceScreen = false) => {
     if (!token || busy) return;
     setBusy(true);
     setError(null);
@@ -94,15 +111,77 @@ export const CoverRequestPage: React.FC = () => {
         `/api/worker/cover/${token}/respond`,
         {
           method: 'POST',
-          body: JSON.stringify({ decision }),
+          body: JSON.stringify({ decision, via_voice_screen: viaVoiceScreen }),
         },
         false,
       );
+      setVoiceDraft(null);
       setData(res.request);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('labels.error'));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const startVoiceAnswer = async () => {
+    if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
+      setTtsError(t('voice.mic_unavailable'));
+      return;
+    }
+    setTtsError(null);
+    setVoiceDraft(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        const mime = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: mime });
+        stream.getTracks().forEach((tr) => tr.stop());
+        streamRef.current = null;
+        setRecording(false);
+        if (blob.size === 0 || !token) return;
+        setProcessingVoice(true);
+        try {
+          const form = new FormData();
+          const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
+          form.append('file', blob, `answer.${ext}`);
+          const res = await fetch(`/api/worker/cover/${token}/voice-answer`, { method: 'POST', body: form });
+          if (!res.ok) {
+            setTtsError(t('voice.audio_unavailable'));
+            return;
+          }
+          const d = (await res.json()) as VoiceAnswerDraft;
+          setVoiceDraft(d);
+        } catch {
+          setTtsError(t('voice.audio_unavailable'));
+        } finally {
+          setProcessingVoice(false);
+        }
+      };
+
+      recorder.start();
+      setRecording(true);
+      window.setTimeout(() => {
+        if (recorderRef.current && recorderRef.current.state === 'recording') {
+          recorderRef.current.stop();
+        }
+      }, 10000);
+    } catch {
+      setTtsError(t('voice.mic_unavailable'));
+    }
+  };
+
+  const stopVoiceAnswer = () => {
+    if (recorderRef.current && recorderRef.current.state === 'recording') {
+      recorderRef.current.stop();
     }
   };
 
@@ -189,6 +268,9 @@ export const CoverRequestPage: React.FC = () => {
           {data.confirmed_via_call && (
             <StatusBadge label={t('voice.confirmed_via_call')} tone="green" />
           )}
+          {data.confirmed_via_voice_screen && (
+            <StatusBadge label={t('voice.confirmed_via_voice_screen')} tone="green" />
+          )}
 
           <div className="border-t border-border pt-3 space-y-1 text-sm">
             <div>
@@ -214,6 +296,78 @@ export const CoverRequestPage: React.FC = () => {
               </button>
               {ttsUrl && <audio controls autoPlay src={ttsUrl} className="w-full" />}
               {ttsError && <p className="text-xs text-warn font-medium">{ttsError}</p>}
+
+              {/* In-app voice yes/no call screen */}
+              {!recording && !processingVoice && !voiceDraft && (
+                <button
+                  type="button"
+                  onClick={() => void startVoiceAnswer()}
+                  className="btn-primary w-full text-base"
+                >
+                  {t('voice.speak_answer')}
+                </button>
+              )}
+
+              {recording && (
+                <button type="button" onClick={stopVoiceAnswer} className="btn-danger w-full text-base">
+                  {t('voice.stop_recording')}
+                </button>
+              )}
+
+              {processingVoice && (
+                <div className="p-3 border border-border rounded-md text-center text-sm font-medium">
+                  {t('voice.processing')}
+                </div>
+              )}
+
+              {voiceDraft && (
+                <div className="p-3 border border-primary rounded-md bg-bg space-y-3">
+                  <div className="text-xs font-semibold text-ink/70">{t('voice.heard_label')}</div>
+                  <p className="text-sm">{voiceDraft.transcript}</p>
+                  <p className="text-sm font-semibold">{voiceDraft.repeat_back_text}</p>
+                  {voiceDraft.repeat_back_audio_b64 && (
+                    <audio
+                      controls
+                      autoPlay
+                      className="w-full"
+                      src={`data:audio/mpeg;base64,${voiceDraft.repeat_back_audio_b64}`}
+                    />
+                  )}
+                  <div className="grid grid-cols-1 gap-2">
+                    {voiceDraft.answer === 'yes' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void respond('accept', true)}
+                        className="btn-ok w-full"
+                      >
+                        {t('voice.confirm_yes')}
+                      </button>
+                    )}
+                    {voiceDraft.answer === 'no' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void respond('decline', true)}
+                        className="btn-danger w-full"
+                      >
+                        {t('voice.confirm_no')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVoiceDraft(null);
+                        void startVoiceAnswer();
+                      }}
+                      className="btn-secondary w-full"
+                    >
+                      {t('voice.try_again')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <p className="text-xs text-ink/70">
                 {t('absence.expires_at', { time: new Date(data.expires_at).toLocaleString() })}
               </p>
@@ -221,7 +375,7 @@ export const CoverRequestPage: React.FC = () => {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void respond('accept')}
+                  onClick={() => void respond('accept', false)}
                   className="btn-ok w-full text-base"
                 >
                   {busy ? t('labels.loading') : t('worker.accept')}
@@ -229,7 +383,7 @@ export const CoverRequestPage: React.FC = () => {
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void respond('decline')}
+                  onClick={() => void respond('decline', false)}
                   className="btn-danger w-full text-base"
                 >
                   {busy ? t('labels.loading') : t('worker.decline')}
@@ -240,11 +394,7 @@ export const CoverRequestPage: React.FC = () => {
 
           {data.status === 'accepted' && !isConfirmed && (
             <div className="p-3 border border-ok rounded-md bg-bg text-sm space-y-1">
-              <p className="font-semibold text-ok">
-                {data.absence_status === 'awaiting_approval'
-                  ? t('worker.waiting_approval')
-                  : t('worker.waiting_partner')}
-              </p>
+              <p className="font-semibold text-ok">{t('worker.waiting_partner')}</p>
               <p className="text-xs text-ink/80">
                 {t('worker.current_machine')}: {currentMachinesText}
               </p>

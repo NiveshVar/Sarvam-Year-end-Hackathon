@@ -216,6 +216,105 @@ def worker_voice_confirm(
     }
 
 
+@router.post("/api/worker/cover/{token}/voice-answer")
+async def worker_cover_voice_answer(
+    token: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """In-app voice yes/no screen: transcribe answer and classify strictly into yes | no | unclear.
+
+    Repeats back what was heard and asks the worker to confirm (never treats unclear/silence as yes).
+    """
+    req = db.scalar(select(CoverRequest).where(CoverRequest.token == token))
+    if req is None:
+        raise HTTPException(status_code=404, detail={"code": "cover_link_not_found"})
+    if req.revoked_at is not None:
+        raise HTTPException(status_code=410, detail={"code": "cover_link_revoked"})
+    if req.status == "proposed":
+        raise HTTPException(status_code=403, detail={"code": "plan_not_approved"})
+    if req.status != "pending":
+        raise HTTPException(status_code=400, detail={"code": "cover_request_not_pending"})
+
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail={"code": "empty_audio"})
+    if len(audio_bytes) > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail={"code": "audio_too_large"})
+
+    ext = _audio_ext_for_content_type(file.content_type or "", file.filename or "")
+    try:
+        stt = transcribe_audio(
+            audio_bytes=audio_bytes,
+            filename=f"answer.{ext}",
+            content_type=file.content_type or f"audio/{ext}",
+        )
+    except SarvamError as exc:
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": str(exc)})
+
+    answer = _classify_yes_no_strict(stt.transcript)
+    lang = req.worker_asked.language
+    repeat_key = (
+        "voice.repeat_yes"
+        if answer == "yes"
+        else "voice.repeat_no"
+        if answer == "no"
+        else "voice.repeat_unclear"
+    )
+    repeat_text = translate(lang, repeat_key)
+    repeat_audio_b64: str | None = None
+    try:
+        mp3_bytes = synthesize_speech(repeat_text, lang)
+        repeat_audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")
+    except SarvamError:
+        repeat_audio_b64 = None
+
+    return {
+        "transcript": stt.transcript,
+        "answer": answer,
+        "repeat_back_text": repeat_text,
+        "repeat_back_audio_b64": repeat_audio_b64,
+    }
+
+
+def _classify_yes_no_strict(transcript: str) -> str:
+    """Strictly classify short spoken yes/no replies in Tamil, Hindi, or English via sarvam-105b."""
+    import json
+    import httpx
+    from backend.app.sarvam import LLM_MODEL, SARVAM_BASE_URL, _require_key, _strip_code_fences
+
+    key = _require_key()
+    prompt = (
+        "Classify a mill worker's spoken answer to 'Can you cover this shift?' "
+        "in Tamil, Hindi, English, Tanglish, or Hinglish. "
+        'Return ONLY JSON: {"answer": "yes" | "no" | "unclear"}. '
+        "If ambiguous, hedged, silent, or unrelated, return unclear."
+    )
+    try:
+        with httpx.Client(timeout=20.0) as client:
+            resp = client.post(
+                f"{SARVAM_BASE_URL}/v2/chat/completions",
+                headers={"api-subscription-key": key, "Content-Type": "application/json"},
+                json={
+                    "model": LLM_MODEL,
+                    "messages": [
+                        {"role": "system", "content": prompt},
+                        {"role": "user", "content": transcript},
+                    ],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0,
+                    "max_tokens": 60,
+                },
+            )
+        if resp.status_code != 200:
+            return "unclear"
+        parsed = json.loads(_strip_code_fences(resp.json()["choices"][0]["message"]["content"]))
+        ans = str(parsed.get("answer", "")).strip().lower()
+        return ans if ans in {"yes", "no", "unclear"} else "unclear"
+    except Exception:
+        return "unclear"
+
+
 @router.get("/api/worker/cover/{token}/tts")
 def worker_cover_tts(token: str, db: Session = Depends(get_db)) -> Response:
     """Speak the cover request in the worker's preferred language using bulbul:v4-flash."""

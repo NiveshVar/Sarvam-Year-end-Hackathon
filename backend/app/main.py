@@ -17,6 +17,7 @@ from backend.app.i18n import load_locale
 from backend.app.models import Assignment, AuditLog, Machine
 from backend.app.routers import supervisor, voice, voice_agent, worker
 from backend.app.seed import reset_demo, seed_demo_data
+from backend.app.voice_agent import install_secret_log_filter
 
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
 
@@ -60,6 +61,7 @@ def ensure_demo_db_ready(db: Session, base_today: date | None = None) -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    install_secret_log_filter()
     validate_production_config()
     engine = get_engine()
     Base.metadata.create_all(engine)
@@ -74,6 +76,12 @@ async def lifespan(_app: FastAPI):
                 conn.exec_driver_sql(
                     "ALTER TABLE cover_requests ADD COLUMN confirmed_via_call BOOLEAN NOT NULL DEFAULT 0"
                 )
+            if "confirmed_via_voice_screen" not in cr_cols:
+                conn.exec_driver_sql(
+                    "ALTER TABLE cover_requests ADD COLUMN confirmed_via_voice_screen BOOLEAN NOT NULL DEFAULT 0"
+                )
+            if "plan_approved_at" not in cr_cols:
+                conn.exec_driver_sql("ALTER TABLE cover_requests ADD COLUMN plan_approved_at DATETIME")
     session_factory = make_session_factory(engine)
     with session_factory() as db:
         ensure_demo_db_ready(db)

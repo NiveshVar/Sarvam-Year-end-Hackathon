@@ -41,6 +41,7 @@ class WorkerAbsenceReport(BaseModel):
 
 class WorkerRespondBody(BaseModel):
     decision: str = Field(pattern=r"^(accept|decline)$")
+    via_voice_screen: bool = False
 
 
 def _serialize_cover_for_worker(req: CoverRequest, absence: Absence, shifts_map: dict[str, Shift], db: Session) -> dict[str, Any]:
@@ -63,6 +64,7 @@ def _serialize_cover_for_worker(req: CoverRequest, absence: Absence, shifts_map:
         "cancelled_reason": req.cancelled_reason,
         "confirmed_on_supervisor_device": req.confirmed_on_supervisor_device,
         "confirmed_via_call": req.confirmed_via_call,
+        "confirmed_via_voice_screen": req.confirmed_via_voice_screen,
         "expires_at": req.expires_at.isoformat() + "Z",
         "responded_at": (req.responded_at.isoformat() + "Z") if req.responded_at else None,
         "date": absence.date.isoformat(),
@@ -224,6 +226,8 @@ def get_cover_request(token: str, db: Session = Depends(get_db)) -> dict[str, An
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"code": "cover_link_not_found"})
     if req.revoked_at is not None:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail={"code": "cover_link_revoked"})
+    if req.status == CoverRequestStatus.PROPOSED.value:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": "plan_not_approved"})
 
     expire_overdue_requests(db, absence_id=req.absence_id, now=now)
     db.commit()
@@ -247,6 +251,8 @@ def worker_respond_cover(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail={"code": "cover_link_not_found"})
     if req.revoked_at is not None:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail={"code": "cover_link_revoked"})
+    if req.status == CoverRequestStatus.PROPOSED.value:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail={"code": "plan_not_approved"})
 
     try:
         outcome = respond_to_cover_request(
@@ -255,6 +261,7 @@ def worker_respond_cover(
             decision=body.decision,
             actor=f"worker:{req.worker_asked_id}",
             on_supervisor_device=False,
+            via_voice_screen=body.via_voice_screen,
             now=now,
         )
     except WorkflowError as exc:
@@ -264,5 +271,6 @@ def worker_respond_cover(
     shifts_map = {s.id: s for s in db.scalars(select(Shift)).all()}
     return {
         "changed": outcome.changed,
+        "auto_confirmed": outcome.auto_confirmed,
         "request": _serialize_cover_for_worker(outcome.request, outcome.absence, shifts_map, db),
     }

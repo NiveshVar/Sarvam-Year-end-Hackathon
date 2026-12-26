@@ -30,14 +30,18 @@ class AbsenceStatus(str, Enum):
     REPORTED = "reported"
     NEEDS_CLARIFICATION = "needs_clarification"
     PLANNING = "planning"
+    AWAITING_PLAN_APPROVAL = "awaiting_plan_approval"
     ASKING = "asking"
     AWAITING_APPROVAL = "awaiting_approval"
+    NEEDS_DECISION = "needs_decision"
     CONFIRMED = "confirmed"
+    GRANTED_WITHOUT_COVER = "granted_without_cover"
     UNFILLED = "unfilled"
     CANCELLED = "cancelled"
 
 
 class CoverRequestStatus(str, Enum):
+    PROPOSED = "proposed"
     PENDING = "pending"
     ACCEPTED = "accepted"
     DECLINED = "declined"
@@ -177,6 +181,8 @@ class CoverRequest(Base):
     cancellation_notified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     confirmed_on_supervisor_device: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     confirmed_via_call: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    confirmed_via_voice_screen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    plan_approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     token: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)

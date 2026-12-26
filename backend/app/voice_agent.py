@@ -1,11 +1,13 @@
 """Sarvam Voice Agents outbound call client verified against OpenAPI spec.
 
+SAFETY: Every outbound call MUST dial TEST_CALL_NUMBER from env, never a worker's stored phone.
 Endpoint: POST https://apps.sarvam.ai/api/outbounds/v1/orgs/{org_id}/workspaces/{workspace_id}/outbounds
 Auth header: X-API-Key
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Literal
 from urllib.parse import quote
@@ -22,6 +24,31 @@ LANGUAGE_CODE_TO_VA_NAME: dict[str, str] = {
     "ta": "Tamil",
     "hi": "Hindi",
 }
+
+_SECRET_QUERY_RE = re.compile(r"(secret=)[^&\s\"']+", re.IGNORECASE)
+
+
+class SecretRedactionFilter(logging.Filter):
+    """Redacts webhook secrets from log messages and formatted access log args."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        scrubbed = _SECRET_QUERY_RE.sub(r"\1[REDACTED]", rendered)
+        if scrubbed != rendered:
+            record.msg = scrubbed
+            record.args = ()
+        return True
+
+
+def install_secret_log_filter() -> None:
+    flt = SecretRedactionFilter()
+    for name in ("", "uvicorn", "uvicorn.access", "uvicorn.error", "httpx", "httpcore"):
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, SecretRedactionFilter) for f in logger.filters):
+            logger.addFilter(flt)
 
 
 class VoiceAgentError(Exception):
@@ -78,15 +105,23 @@ def parse_webhook_answer(payload: dict[str, Any]) -> tuple[str, Literal["yes", "
 
 
 def initiate_cover_call(
-    phone_number: str,
     lang_code: str,
     agent_variables: dict[str, str],
     cover_request_id: int,
     cfg: AppConfig | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, str]:
-    """Place one instant outbound call via Sarvam Voice Agents API."""
+    """Place one instant outbound call via Sarvam Voice Agents API.
+
+    ALWAYS dials cfg.test_call_number — never accepts a worker's stored phone number.
+    """
     c = cfg or get_config()
+    if not c.test_call_number.strip():
+        raise VoiceAgentError(
+            "test_call_number_missing",
+            "TEST_CALL_NUMBER is required for outbound calls and is not configured.",
+            status_code=503,
+        )
     if not c.voice_agent_configured:
         raise VoiceAgentError(
             "voice_agent_not_configured",
@@ -95,7 +130,7 @@ def initiate_cover_call(
         )
 
     va_lang = language_name_for_code(lang_code)
-    e164_phone = normalize_e164(phone_number)
+    e164_phone = normalize_e164(c.test_call_number)
     webhook_url = f"{c.public_base_url}/api/voice-agent/webhook?secret={quote(c.sarvam_va_webhook_secret, safe='')}"
 
     url = f"{OUTBOUNDS_BASE_URL}/v1/orgs/{c.sarvam_va_org_id}/workspaces/{c.sarvam_va_workspace_id}/outbounds"
@@ -135,7 +170,7 @@ def initiate_cover_call(
                 json=body,
             )
     except httpx.HTTPError as exc:
-        raise VoiceAgentError("va_network_error", f"Outbound call request failed: {exc}", status_code=503) from exc
+        raise VoiceAgentError("va_network_error", "Outbound call request failed.", status_code=503) from exc
 
     if resp.status_code not in {200, 201, 202}:
         raise VoiceAgentError("va_api_error", f"Outbound call failed with HTTP {resp.status_code}", status_code=503)

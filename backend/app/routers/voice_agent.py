@@ -1,4 +1,12 @@
-"""Routes for Sarvam Voice Agents outbound cover calls and webhook callbacks."""
+"""Routes for Sarvam Voice Agents outbound cover calls and webhook callbacks.
+
+Rules enforced:
+- Every outbound call dials TEST_CALL_NUMBER from env, never a worker's stored phone.
+- Calls allowed ONLY after supervisor approves the plan (`pending` status).
+- Webhook secret checked via X-Webhook-Secret header (preferred) or redacted query param.
+- `yes` -> accepts & auto-confirms when all workers accept; `no` -> declines & sets needs_decision;
+  `unclear` -> NEVER treated as yes, leaves pending.
+"""
 
 from __future__ import annotations
 
@@ -27,7 +35,11 @@ router = APIRouter(tags=["voice-agent"])
 
 @router.get("/api/supervisor/voice-agent/status")
 def voice_agent_status(_actor: str = Depends(require_supervisor)) -> dict[str, bool]:
-    return {"configured": get_config().voice_agent_configured}
+    cfg = get_config()
+    return {
+        "configured": cfg.voice_agent_configured,
+        "test_call_number_set": bool(cfg.test_call_number.strip()),
+    }
 
 
 @router.post("/api/supervisor/cover-requests/{request_id}/call")
@@ -39,6 +51,8 @@ def call_worker_for_cover(
     req = db.get(CoverRequest, request_id)
     if req is None:
         raise HTTPException(status_code=404, detail={"code": "cover_request_not_found"})
+    if req.status == CoverRequestStatus.PROPOSED.value:
+        raise HTTPException(status_code=400, detail={"code": "plan_not_approved"})
     if req.status != CoverRequestStatus.PENDING.value:
         raise HTTPException(status_code=400, detail={"code": "cover_request_not_pending"})
 
@@ -62,7 +76,6 @@ def call_worker_for_cover(
 
     try:
         placed = initiate_cover_call(
-            phone_number=worker.phone,
             lang_code=lang,
             agent_variables=variables,
             cover_request_id=req.id,
@@ -89,6 +102,7 @@ def call_worker_for_cover(
             "attempt_id": call_row.attempt_id,
             "cover_request_id": req.id,
             "worker_id": worker.id,
+            "used_test_number": True,
             "language_name": call_row.language_name,
         },
     )
@@ -110,11 +124,11 @@ async def voice_agent_webhook(
 ) -> dict[str, Any]:
     """Receive outbound call outcome from Sarvam Voice Agents.
 
-    Strictly validates `answer` in {"yes", "no", "unclear"}.
-    Never treats silence, missing values, or failures as "yes".
+    Accepts X-Webhook-Secret header (preferred) or ?secret= query param (redacted from logs).
     """
     expected_secret = get_config().sarvam_va_webhook_secret.strip()
-    if not expected_secret or not secret or not hmac.compare_digest(secret, expected_secret):
+    supplied_secret = (request.headers.get("x-webhook-secret") or secret or "").strip()
+    if not expected_secret or not supplied_secret or not hmac.compare_digest(supplied_secret, expected_secret):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "invalid_webhook_secret"})
 
     try:
@@ -133,7 +147,6 @@ async def voice_agent_webhook(
     if call_row is None:
         raise HTTPException(status_code=404, detail={"code": "call_attempt_not_found"})
 
-    # Idempotent: ignore duplicate completion callbacks for the same call attempt
     if call_row.completed_at is not None:
         return {"ok": True, "changed": False, "answer": call_row.answer}
 
@@ -141,7 +154,9 @@ async def voice_agent_webhook(
     now = utcnow_naive()
     call_row.status = raw_status
     call_row.answer = answer
-    call_row.raw_webhook = payload
+    # Scrub any accidental secret field before persisting raw payload
+    sanitized = {k: v for k, v in payload.items() if "secret" not in k.lower()}
+    call_row.raw_webhook = sanitized
     call_row.completed_at = now
 
     req = db.get(CoverRequest, call_row.cover_request_id)
@@ -162,6 +177,7 @@ async def voice_agent_webhook(
     )
 
     changed = False
+    auto_confirmed = False
     if answer in {"yes", "no"}:
         decision = "accept" if answer == "yes" else "decline"
         try:
@@ -171,13 +187,13 @@ async def voice_agent_webhook(
                 decision=decision,
                 actor=f"voice_agent:{attempt_id}",
                 on_supervisor_device=False,
+                via_call=True,
                 now=now,
             )
             changed = outcome.changed
-            if changed and decision == "accept":
-                outcome.request.confirmed_via_call = True
+            auto_confirmed = outcome.auto_confirmed
         except WorkflowError:
             changed = False
 
     db.commit()
-    return {"ok": True, "changed": changed, "status": raw_status, "answer": answer}
+    return {"ok": True, "changed": changed, "auto_confirmed": auto_confirmed, "status": raw_status, "answer": answer}

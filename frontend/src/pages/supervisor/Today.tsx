@@ -6,7 +6,7 @@ import { useI18n } from '../../i18n/I18nProvider';
 import type { BoardResponseDTO, WorkerDTO } from '../../types';
 
 export const TodayPage: React.FC = () => {
-  const { t, langLabel } = useI18n();
+  const { t } = useI18n();
   const navigate = useNavigate();
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [board, setBoard] = useState<BoardResponseDTO | null>(null);
@@ -54,6 +54,17 @@ export const TodayPage: React.FC = () => {
   useEffect(() => {
     void loadBoard();
   }, [loadBoard]);
+
+  // Auto-refresh every 10s while visible and modal is closed
+  useEffect(() => {
+    if (showReport) return;
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadBoard(selectedDate || undefined);
+      }
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [loadBoard, selectedDate, showReport]);
 
   const handleMarkNoticeSent = async (requestId: number) => {
     try {
@@ -165,9 +176,7 @@ export const TodayPage: React.FC = () => {
                 className="flex flex-wrap items-center justify-between gap-3 p-3 border border-border rounded-md bg-bg"
               >
                 <div className="space-y-1 text-sm">
-                  <div className="font-semibold">
-                    {n.worker_name} ({langLabel(n.worker_language)})
-                  </div>
+                  <div className="font-semibold">{n.worker_name}</div>
                   <div>{t(`cancellation_reasons.${n.cancelled_reason || 'superseded'}`)}</div>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -248,7 +257,6 @@ export const TodayPage: React.FC = () => {
                             >
                               <div className="flex items-center justify-between gap-1">
                                 <span className="font-medium">{w.name}</span>
-                                <span className="text-xs">{langLabel(w.language)}</span>
                               </div>
                               {!w.has_smartphone && (
                                 <div className="text-xs text-ink/70 mt-0.5">{t('labels.no_smartphone')}</div>
@@ -337,7 +345,7 @@ export const TodayPage: React.FC = () => {
               >
                 {workers.map((w) => (
                   <option key={w.id} value={w.id}>
-                    {w.name} ({langLabel(w.language)})
+                    {w.name}
                   </option>
                 ))}
               </select>

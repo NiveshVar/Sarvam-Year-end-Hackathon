@@ -55,10 +55,12 @@ from backend.app.workflow import (
     WorkflowError,
     _snapshot_db,
     approve_absence_plan,
+    approve_proposed_plan,
     cancel_absence,
     create_portal_link,
     expire_overdue_requests,
     get_settings,
+    grant_leave_without_cover,
     mark_cancellation_notified,
     plan_next_for_absence,
     report_absence,
@@ -158,6 +160,8 @@ def _serialize_cover_request(req: CoverRequest, absence: Absence, sup_lang: str,
         ),
         "confirmed_on_supervisor_device": req.confirmed_on_supervisor_device,
         "confirmed_via_call": req.confirmed_via_call,
+        "confirmed_via_voice_screen": req.confirmed_via_voice_screen,
+        "plan_approved_at": (req.plan_approved_at.isoformat() + "Z") if req.plan_approved_at else None,
         "latest_call": (
             {
                 "id": req.calls[0].id,
@@ -239,7 +243,7 @@ def get_board(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     # Enforce lazy timeout checks on every board load
-    _, _, _ = expire_overdue_requests(db)
+    _, _ = expire_overdue_requests(db)
     db.commit()
 
     today = today_ist()
@@ -307,7 +311,15 @@ def get_board(
 
     open_absences = db.scalars(
         select(Absence)
-        .where(Absence.status.notin_([AbsenceStatus.CONFIRMED.value, AbsenceStatus.CANCELLED.value]))
+        .where(
+            Absence.status.notin_(
+                [
+                    AbsenceStatus.CONFIRMED.value,
+                    AbsenceStatus.CANCELLED.value,
+                    AbsenceStatus.GRANTED_WITHOUT_COVER.value,
+                ]
+            )
+        )
         .order_by(Absence.date, Absence.id.desc())
     ).all()
 
@@ -788,6 +800,35 @@ def get_absence_detail(
     }
 
 
+@router.post("/absences/{absence_id}/approve-plan")
+def approve_plan_for_outreach(
+    absence_id: int,
+    actor: str = Depends(require_supervisor),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        outcome = approve_proposed_plan(db, absence_id, actor=actor)
+    except WorkflowError as exc:
+        raise HTTPException(status_code=404, detail={"code": "absence_not_found", "message": str(exc)})
+    db.commit()
+    detail = get_absence_detail(absence_id, actor, db)
+    return {"approved": outcome.approved, "changed": outcome.changed, "errors": outcome.errors, "absence": detail}
+
+
+@router.post("/absences/{absence_id}/grant-leave")
+def grant_leave_route(
+    absence_id: int,
+    actor: str = Depends(require_supervisor),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        grant_leave_without_cover(db, absence_id, actor=actor)
+    except WorkflowError as exc:
+        raise HTTPException(status_code=404, detail={"code": "absence_not_found", "message": str(exc)})
+    db.commit()
+    return get_absence_detail(absence_id, actor, db)
+
+
 @router.post("/absences/{absence_id}/approve")
 def approve_absence(
     absence_id: int,
@@ -841,6 +882,8 @@ def supervisor_device_respond(
     req = db.get(CoverRequest, request_id)
     if req is None:
         raise HTTPException(status_code=404, detail={"code": "cover_request_not_found"})
+    if req.status == CoverRequestStatus.PROPOSED.value:
+        raise HTTPException(status_code=400, detail={"code": "plan_not_approved"})
     try:
         outcome = respond_to_cover_request(
             db,
@@ -854,6 +897,7 @@ def supervisor_device_respond(
     db.commit()
     return {
         "changed": outcome.changed,
+        "auto_confirmed": outcome.auto_confirmed,
         "status": outcome.request.status,
         "confirmed_on_supervisor_device": outcome.request.confirmed_on_supervisor_device,
         "absence": get_absence_detail(outcome.absence.id, actor, db),

@@ -128,6 +128,8 @@ export interface CoverRequestDTO {
   needs_cancellation_notice: boolean;
   confirmed_on_supervisor_device: boolean;
   confirmed_via_call?: boolean;
+  confirmed_via_voice_screen?: boolean;
+  plan_approved_at?: string | null;
   latest_call?: {
     id: number;
     attempt_id: string;

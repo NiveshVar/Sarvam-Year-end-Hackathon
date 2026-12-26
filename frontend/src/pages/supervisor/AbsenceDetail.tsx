@@ -25,6 +25,108 @@ export const AbsenceDetailPage: React.FC = () => {
       .catch(() => setVoiceAgentEnabled(false));
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (audioBlobUrl) URL.revokeObjectURL(audioBlobUrl);
+    };
+  }, [audioBlobUrl]);
+
+  useEffect(() => {
+    if (!detail?.audio_url) return;
+    let cancelled = false;
+    const token = getToken();
+    fetch(detail.audio_url, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!cancelled && blob) {
+          setAudioBlobUrl(URL.createObjectURL(blob));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [detail?.audio_url]);
+
+  const load = useCallback(async () => {
+    if (!id) return;
+    setError(null);
+    try {
+      const data = await apiRequest<AbsenceDetailDTO>(`/api/supervisor/absences/${id}`);
+      setDetail(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('labels.error'));
+    } finally {
+      setLoading(false);
+    }
+  }, [id, t]);
+
+  useEffect(() => {
+    setLoading(true);
+    void load();
+  }, [load]);
+
+  // Auto-refresh every 10s so call/WhatsApp replies appear automatically
+  useEffect(() => {
+    if (busy) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void load();
+      }
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [busy, load]);
+
+  const handleTranslate = async () => {
+    if (!detail || !detail.transcript) return;
+    setTranslating(true);
+    setTranslateError(null);
+    try {
+      const res = await apiRequest<{ translated_transcript: string | null }>(
+        `/api/supervisor/absences/${detail.id}/translate?lang=${encodeURIComponent(lang)}`,
+      );
+      setTranslatedText(res.translated_transcript);
+    } catch (err) {
+      setTranslateError(err instanceof Error ? err.message : t('labels.error'));
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const describeMove = (req: CoverRequestDTO) => {
+    if (!req.move) return '';
+    if (req.move.from_machine_id) {
+      return t('absence.move_from_to', {
+        worker: req.worker_name,
+        from: t(`machines.${req.move.from_machine_id}`),
+        to: t(`machines.${req.move.to_machine_id}`),
+      });
+    }
+    return t('absence.move_free_to', {
+      worker: req.worker_name,
+      to: t(`machines.${req.move.to_machine_id}`),
+    });
+  };
+
+  const handleApprovePlan = async () => {
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ approved: boolean; absence: AbsenceDetailDTO }>(
+        `/api/supervisor/absences/${detail.id}/approve-plan`,
+        { method: 'POST' },
+      );
+      setDetail(res.absence);
+      setNotice(res.approved ? t('voice.plan_approved_notice') : t('absence.approval_conflict'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('labels.error'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCallWorker = async (requestId: number) => {
     setBusy(true);
     setError(null);
@@ -43,109 +145,19 @@ export const AbsenceDetailPage: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    return () => {
-      if (audioBlobUrl) URL.revokeObjectURL(audioBlobUrl);
-    };
-  }, [audioBlobUrl]);
-
-  useEffect(() => {
-    if (!detail?.audio_url) return;
-    let cancelled = false;
-    const token = getToken();
-    fetch(detail.audio_url, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
-      .then((res) => (res.ok ? res.blob() : null))
-      .then((blob) => {
-        if (!cancelled && blob) {
-          setAudioBlobUrl(URL.createObjectURL(blob));
-        }
-      })
-      .catch(() => {
-        // Leave audio player hidden if fetch fails
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [detail?.audio_url]);
-
-  const handleTranslate = async () => {
-    if (!detail || !detail.transcript) return;
-    setTranslating(true);
-    setTranslateError(null);
-    try {
-      const res = await apiRequest<{ translated_transcript: string | null }>(
-        `/api/supervisor/absences/${detail.id}/translate?lang=${encodeURIComponent(lang)}`,
-      );
-      setTranslatedText(res.translated_transcript);
-    } catch (err) {
-      setTranslateError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setTranslating(false);
-    }
-  };
-
-  const load = useCallback(async () => {
-    if (!id) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await apiRequest<AbsenceDetailDTO>(`/api/supervisor/absences/${id}`);
-      setDetail(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setLoading(false);
-    }
-  }, [id, t]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const describeMove = (req: CoverRequestDTO) => {
-    if (!req.move) return '';
-    if (req.move.from_machine_id) {
-      return t('absence.move_from_to', {
-        worker: req.worker_name,
-        from: t(`machines.${req.move.from_machine_id}`),
-        to: t(`machines.${req.move.to_machine_id}`),
-      });
-    }
-    return t('absence.move_free_to', {
-      worker: req.worker_name,
-      to: t(`machines.${req.move.to_machine_id}`),
-    });
-  };
-
   const handleDeviceRespond = async (requestId: number, decision: 'accept' | 'decline') => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await apiRequest<{ absence: AbsenceDetailDTO }>(
+      const res = await apiRequest<{ auto_confirmed?: boolean; absence: AbsenceDetailDTO }>(
         `/api/supervisor/cover-requests/${requestId}/device-respond`,
         { method: 'POST', body: JSON.stringify({ decision }) },
       );
       setDetail(res.absence);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('labels.error'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleApprove = async () => {
-    if (!detail) return;
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await apiRequest<{ approved: boolean; absence: AbsenceDetailDTO }>(
-        `/api/supervisor/absences/${detail.id}/approve`,
-        { method: 'POST' },
-      );
-      setDetail(res.absence);
-      setNotice(res.approved ? t('absence.confirmed_notice') : t('absence.approval_conflict'));
+      if (res.auto_confirmed) {
+        setNotice(t('voice.auto_confirmed_notice'));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('labels.error'));
     } finally {
@@ -157,11 +169,30 @@ export const AbsenceDetailPage: React.FC = () => {
     if (!detail) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const res = await apiRequest<AbsenceDetailDTO>(`/api/supervisor/absences/${detail.id}/replan`, {
         method: 'POST',
       });
       setDetail(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('labels.error'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGrantLeave = async () => {
+    if (!detail) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<AbsenceDetailDTO>(`/api/supervisor/absences/${detail.id}/grant-leave`, {
+        method: 'POST',
+      });
+      setDetail(res);
+      setNotice(t('voice.leave_granted_notice'));
     } catch (err) {
       setError(err instanceof Error ? err.message : t('labels.error'));
     } finally {
@@ -221,6 +252,11 @@ export const AbsenceDetailPage: React.FC = () => {
     );
   }
 
+  const isClosed =
+    detail.status === 'confirmed' ||
+    detail.status === 'cancelled' ||
+    detail.status === 'granted_without_cover';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -274,12 +310,7 @@ export const AbsenceDetailPage: React.FC = () => {
         </div>
         <div className="space-y-2">
           <h2 className="text-base font-semibold text-primary">{t('absence.transcript_original')}</h2>
-          <p className="text-sm">
-            {detail.transcript || t('absence.no_transcript')}
-            {detail.transcript && detail.transcript_lang && (
-              <span className="ml-2 text-xs text-ink/70">({langLabel(detail.transcript_lang)})</span>
-            )}
-          </p>
+          <p className="text-sm">{detail.transcript || t('absence.no_transcript')}</p>
           {detail.transcript && (
             <div className="pt-2 border-t border-border space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -309,23 +340,34 @@ export const AbsenceDetailPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-primary">{t('absence.proposed_plan')}</h2>
           <div className="flex flex-wrap gap-2">
-            {detail.status === 'awaiting_approval' && (
-              <button type="button" disabled={busy} onClick={() => void handleApprove()} className="btn-ok">
-                {t('absence.approve_plan')}
+            {detail.status === 'awaiting_plan_approval' && (
+              <button type="button" disabled={busy} onClick={() => void handleApprovePlan()} className="btn-ok">
+                {t('voice.approve_plan_to_contact')}
               </button>
             )}
-            {detail.status !== 'confirmed' && detail.status !== 'cancelled' && (
+            {(detail.status === 'needs_decision' || detail.status === 'unfilled') && (
               <>
-                <button type="button" disabled={busy} onClick={() => void handleReplan()} className="btn-secondary">
-                  {t('absence.replan')}
+                <button type="button" disabled={busy} onClick={() => void handleReplan()} className="btn-primary">
+                  {t('voice.find_another_worker')}
                 </button>
-                <button type="button" disabled={busy} onClick={() => void handleCancel()} className="btn-danger">
-                  {t('absence.cancel_absence')}
+                <button type="button" disabled={busy} onClick={() => void handleGrantLeave()} className="btn-danger">
+                  {t('voice.grant_leave_without_cover')}
                 </button>
               </>
             )}
+            {!isClosed && (
+              <button type="button" disabled={busy} onClick={() => void handleCancel()} className="btn-secondary">
+                {t('absence.cancel_absence')}
+              </button>
+            )}
           </div>
         </div>
+
+        {detail.status === 'awaiting_plan_approval' && (
+          <div className="p-3 border border-warn rounded-md bg-bg text-sm text-warn font-medium">
+            {t('voice.plan_pending_supervisor')}
+          </div>
+        )}
 
         {detail.active_plan_requests.length === 0 ? (
           <div className="p-4 border border-danger rounded-md text-danger font-medium text-sm">
@@ -338,10 +380,11 @@ export const AbsenceDetailPage: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-1">
                     <div className="font-semibold text-base">{describeMove(req)}</div>
-                    <div className="text-xs text-ink/70">
-                      {langLabel(req.worker_language)} ·{' '}
-                      {t('absence.expires_at', { time: new Date(req.expires_at).toLocaleString() })}
-                    </div>
+                    {req.status === 'pending' && (
+                      <div className="text-xs text-ink/70">
+                        {t('absence.expires_at', { time: new Date(req.expires_at).toLocaleString() })}
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <StatusBadge label={t(`cover_statuses.${req.status}`)} tone={coverStatusTone(req.status)} />
@@ -350,6 +393,9 @@ export const AbsenceDetailPage: React.FC = () => {
                     )}
                     {req.confirmed_via_call && (
                       <StatusBadge label={t('voice.confirmed_via_call')} tone="green" />
+                    )}
+                    {req.confirmed_via_voice_screen && (
+                      <StatusBadge label={t('voice.confirmed_via_voice_screen')} tone="green" />
                     )}
                     {req.latest_call && (
                       <StatusBadge
@@ -490,6 +536,9 @@ export const AbsenceDetailPage: React.FC = () => {
                   <span className="font-semibold">{describeMove(req)}</span>
                   {req.confirmed_on_supervisor_device && (
                     <span className="ml-2 text-xs text-warn">({t('labels.confirmed_on_supervisor_device')})</span>
+                  )}
+                  {req.confirmed_via_call && (
+                    <span className="ml-2 text-xs text-ok">({t('voice.confirmed_via_call')})</span>
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2 items-center">
