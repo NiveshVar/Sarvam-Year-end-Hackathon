@@ -84,7 +84,7 @@ function playGentleRingtone(ctx: AudioContext): void {
 }
 
 export const WorkerHomePage: React.FC = () => {
-  const { t, setLang } = useI18n();
+  const { t, lang, languages, setLang } = useI18n();
   const navigate = useNavigate();
   const [data, setData] = useState<Dashboard | null>(null);
   const [loading, setLoading] = useState(true);
@@ -122,7 +122,6 @@ export const WorkerHomePage: React.FC = () => {
       const res = await workerApiRequest<Dashboard>('/api/worker/me');
       setData(res);
       setReadyCalls(res.worker.ready_for_calls);
-      setLang(res.worker.language);
       setFormDate((prev) => prev || res.upcoming_shifts[0]?.date || res.today);
       setError(null);
     } catch (err) {
@@ -135,7 +134,7 @@ export const WorkerHomePage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [navigate, setLang, t]);
+  }, [navigate, t]);
 
   useEffect(() => {
     void load();
@@ -198,7 +197,9 @@ export const WorkerHomePage: React.FC = () => {
     setError(null);
     // Try true live two-way Sarvam Voice Agent call first
     try {
-      const cfg = await workerApiRequest<LiveCallConfig>(`/api/worker/me/calls/${call.id}/live-config`);
+      const cfg = await workerApiRequest<LiveCallConfig>(
+        `/api/worker/me/calls/${call.id}/live-config?lang=${encodeURIComponent(lang)}`,
+      );
       if (cfg.configured) {
         setLiveCoverConfig(cfg);
         return;
@@ -227,7 +228,9 @@ export const WorkerHomePage: React.FC = () => {
     setAgentDraft(null);
     setShowForm(false);
     try {
-      const cfg = await workerApiRequest<LiveCallConfig>('/api/worker/me/live-leave-config');
+      const cfg = await workerApiRequest<LiveCallConfig>(
+        `/api/worker/me/live-leave-config?lang=${encodeURIComponent(lang)}`,
+      );
       if (cfg.configured) {
         setLiveLeaveConfig(cfg);
         return;
@@ -270,7 +273,7 @@ export const WorkerHomePage: React.FC = () => {
       setAgentDraft({
         audio_id: '',
         transcript: ext.transcript,
-        transcript_lang: data?.worker.language || 'ta',
+        transcript_lang: lang || data?.worker.language || 'ta',
         extraction: ext.extraction,
         ready_to_confirm: ext.ready_to_confirm,
         readback_text: readback,
@@ -507,14 +510,28 @@ export const WorkerHomePage: React.FC = () => {
   return (
     <div className="min-h-screen bg-bg text-ink">
       <header className="bg-surface border-b border-border">
-        <div className="max-w-md mx-auto px-4 py-3 flex items-center justify-between gap-2">
+        <div className="max-w-md mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-bold text-primary">{t('app_name')}</div>
             <h1 className="text-lg font-bold">{t('worker.hello', { name: data.worker.name })}</h1>
           </div>
-          <button type="button" onClick={logout} className="btn-secondary text-xs">
-            {t('labels.logout')}
-          </button>
+          <div className="flex items-center gap-2">
+            <select
+              aria-label={t('labels.language')}
+              value={lang}
+              onChange={(e) => setLang(e.target.value)}
+              className="min-h-[48px] px-2 bg-surface border border-border rounded-md text-xs font-medium"
+            >
+              {languages.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.native_name}
+                </option>
+              ))}
+            </select>
+            <button type="button" onClick={logout} className="btn-secondary text-xs">
+              {t('labels.logout')}
+            </button>
+          </div>
         </div>
       </header>
 

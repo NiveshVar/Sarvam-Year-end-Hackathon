@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.auth import require_worker
-from backend.app.config import AppConfig, get_config, today_ist
+from backend.app.config import AppConfig, get_config, supported_language_codes, today_ist
 from backend.app.db import get_db
 from backend.app.i18n import translate
 from backend.app.models import Absence, CoverRequest, Shift, Worker
@@ -158,6 +158,7 @@ def proxy_sarvam_signed_url(
 
 @router.get("/api/worker/me/live-leave-config")
 def get_live_leave_config(
+    lang: str | None = Query(default=None),
     worker_id: int = Depends(require_worker),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -170,7 +171,8 @@ def get_live_leave_config(
     if worker is None or not worker.active:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "worker_inactive"})
 
-    lang_name = language_name_for_code(worker.language)
+    chosen_lang = lang if (lang and lang in supported_language_codes()) else worker.language
+    lang_name = language_name_for_code(chosen_lang)
     return {
         "configured": True,
         "org_id": cfg.sarvam_va_org_id.strip(),
@@ -190,6 +192,7 @@ def get_live_leave_config(
 @router.get("/api/worker/me/calls/{request_id}/live-config")
 def get_live_cover_config(
     request_id: int,
+    lang: str | None = Query(default=None),
     worker_id: int = Depends(require_worker),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -217,8 +220,8 @@ def get_live_cover_config(
     if my_move is None:
         raise HTTPException(status_code=400, detail={"code": "move_not_found"})
 
-    lang = worker.language
-    lang_name = language_name_for_code(lang)
+    chosen_lang = lang if (lang and lang in supported_language_codes()) else worker.language
+    lang_name = language_name_for_code(chosen_lang)
     return {
         "configured": True,
         "org_id": cfg.sarvam_va_org_id.strip(),
@@ -231,10 +234,10 @@ def get_live_cover_config(
             "language": lang_name,
             "worker_name": worker.name,
             "date": absence.date.isoformat(),
-            "shift_name": translate(lang, f"shifts.{absence.shift_id}"),
+            "shift_name": translate(chosen_lang, f"shifts.{absence.shift_id}"),
             "start_time": shift.start_time if shift else "",
             "end_time": shift.end_time if shift else "",
-            "machine": translate(lang, f"machines.{my_move['to_machine_id']}"),
+            "machine": translate(chosen_lang, f"machines.{my_move['to_machine_id']}"),
         },
     }
 

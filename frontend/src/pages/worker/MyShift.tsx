@@ -52,7 +52,8 @@ const MAX_RECORD_SECONDS = 30;
 
 export const MyShiftPage: React.FC = () => {
   const { token } = useParams<{ token: string }>();
-  const { t, setLang } = useI18n();
+  const { t, lang, languages, setLang } = useI18n();
+  const didInitLangRef = useRef(false);
   const [data, setData] = useState<PortalData | null>(null);
   const [loading, setLoading] = useState(true);
   const [invalidLink, setInvalidLink] = useState(false);
@@ -104,7 +105,10 @@ export const MyShiftPage: React.FC = () => {
     try {
       const res = await apiRequest<PortalData>(`/api/worker/portal/${token}`, {}, false);
       setData(res);
-      setLang(res.worker.language);
+      if (!didInitLangRef.current) {
+        didInitLangRef.current = true;
+        setLang(res.worker.language);
+      }
       const firstOpen = res.upcoming_shifts.find((s) => !s.absence_id);
       if (firstOpen) {
         setSelectedSlot(`${firstOpen.date}|${firstOpen.shift_id}`);
@@ -310,9 +314,23 @@ export const MyShiftPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-bg text-ink">
       <header className="bg-surface border-b border-border">
-        <div className="max-w-md mx-auto px-4 py-3">
-          <div className="text-sm font-bold text-primary">{t('app_name')}</div>
-          <h1 className="text-xl font-bold text-ink mt-0.5">{t('worker.hello', { name: data.worker.name })}</h1>
+        <div className="max-w-md mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-sm font-bold text-primary">{t('app_name')}</div>
+            <h1 className="text-xl font-bold text-ink mt-0.5">{t('worker.hello', { name: data.worker.name })}</h1>
+          </div>
+          <select
+            aria-label={t('labels.language')}
+            value={lang}
+            onChange={(e) => setLang(e.target.value)}
+            className="min-h-[48px] px-2 bg-surface border border-border rounded-md text-xs font-medium"
+          >
+            {languages.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.native_name}
+              </option>
+            ))}
+          </select>
         </div>
       </header>
 
@@ -338,7 +356,7 @@ export const MyShiftPage: React.FC = () => {
             {data.cover_requests.map((req) => (
               <div
                 key={req.id}
-                className={`card space-y-2 ${req.status === 'cancelled' ? 'border-warn' : req.status === 'pending' ? 'border-primary' : ''}`}
+                className={`card space-y-2 ${req.status === 'cancelled' ? 'border-warn' : req.status === 'pending' || req.status === 'calling' ? 'border-primary' : ''}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-semibold">
