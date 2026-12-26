@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,7 +18,7 @@ from backend.app.auth import require_supervisor
 from backend.app.config import get_config, today_ist, utcnow_naive
 from backend.app.db import get_db
 from backend.app.i18n import translate
-from backend.app.models import Absence, CoverRequest, Shift, Worker
+from backend.app.models import Absence, CoverRequest, Shift, VoiceDraftClip, Worker
 from backend.app.sarvam import (
     SarvamError,
     bcp47_to_short,
@@ -36,12 +36,36 @@ MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB safety cap for 30s recording
 
 
 class VoiceConfirmBody(BaseModel):
-    audio_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}\.[a-z0-9]{2,5}$")
+    audio_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}(\.[a-z0-9]{2,5})?$")
     date: date
     shift_id: str = Field(min_length=1, max_length=64)
     reason: str | None = Field(default=None, max_length=500)
     transcript: str | None = Field(default=None, max_length=2000)
     transcript_lang: str | None = Field(default=None, max_length=16)
+
+
+def _mime_for_ext(ext: str) -> str:
+    return {
+        "wav": "audio/wav",
+        "ogg": "audio/ogg",
+        "m4a": "audio/mp4",
+        "mp4": "audio/mp4",
+        "mp3": "audio/mpeg",
+    }.get(ext, "audio/webm")
+
+
+def _save_audio_db(db: Session, worker_id: int, audio_bytes: bytes, ext: str) -> str:
+    audio_id = uuid.uuid4().hex
+    db.add(
+        VoiceDraftClip(
+            id=audio_id,
+            worker_id=worker_id,
+            audio_bytes=audio_bytes,
+            audio_mime=_mime_for_ext(ext),
+        )
+    )
+    db.commit()
+    return audio_id
 
 
 def _audio_ext_for_content_type(content_type: str, filename: str) -> str:
@@ -55,14 +79,6 @@ def _audio_ext_for_content_type(content_type: str, filename: str) -> str:
     if "mpeg" in ct or "mp3" in ct or filename.lower().endswith(".mp3"):
         return "mp3"
     return "webm"
-
-
-def _save_audio(audio_bytes: bytes, ext: str) -> str:
-    upload_dir = get_config().audio_upload_dir
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    audio_id = f"{uuid.uuid4().hex}.{ext}"
-    (upload_dir / audio_id).write_bytes(audio_bytes)
-    return audio_id
 
 
 def _build_readback_text(lang: str, date_iso: str | None, shift_id: str | None, reason: str | None) -> str:
@@ -96,7 +112,7 @@ async def worker_voice_draft(
         raise HTTPException(status_code=413, detail={"code": "audio_too_large", "fallback": "typed"})
 
     ext = _audio_ext_for_content_type(file.content_type or "", file.filename or "")
-    audio_id = _save_audio(audio_bytes, ext)
+    audio_id = _save_audio_db(db, worker.id, audio_bytes, ext)
 
     try:
         stt = transcribe_audio(
@@ -183,12 +199,15 @@ def worker_voice_confirm(
     if worker is None or not worker.active:
         raise HTTPException(status_code=status.HTTP_410_GONE, detail={"code": "worker_inactive"})
 
-    audio_path: str | None = None
+    audio_bytes: bytes | None = None
+    audio_mime: str | None = None
     if body.audio_id:
-        candidate = (get_config().audio_upload_dir / body.audio_id).resolve()
-        upload_root = get_config().audio_upload_dir.resolve()
-        if str(candidate).startswith(str(upload_root)) and candidate.is_file():
-            audio_path = body.audio_id
+        clip_id = body.audio_id.split(".", 1)[0]
+        clip = db.get(VoiceDraftClip, clip_id)
+        if clip is not None and clip.worker_id == worker.id:
+            audio_bytes = clip.audio_bytes
+            audio_mime = clip.audio_mime
+            db.delete(clip)
 
     try:
         absence, _reqs = report_absence(
@@ -200,11 +219,14 @@ def worker_voice_confirm(
             reason=body.reason.strip() if body.reason else None,
             transcript=body.transcript.strip() if body.transcript else None,
             transcript_lang=body.transcript_lang,
-            audio_path=audio_path,
+            audio_path="db" if audio_bytes else None,
             now=now,
         )
     except WorkflowError as exc:
         raise HTTPException(status_code=400, detail={"code": "workflow_error", "message": str(exc)})
+    if audio_bytes is not None:
+        absence.audio_bytes = audio_bytes
+        absence.audio_mime = audio_mime
     db.commit()
 
     return {
@@ -399,24 +421,22 @@ def get_absence_audio(
     absence_id: int,
     _actor: str = Depends(require_supervisor),
     db: Session = Depends(get_db),
-) -> FileResponse:
-    """Serve recorded absence audio strictly to authenticated supervisors."""
+) -> Response:
+    """Serve recorded absence audio from the database strictly to authenticated supervisors."""
     ab = db.get(Absence, absence_id)
-    if ab is None or not ab.audio_path:
+    if ab is None or not ab.audio_bytes:
         raise HTTPException(status_code=404, detail={"code": "audio_not_found"})
+    return Response(content=ab.audio_bytes, media_type=ab.audio_mime or "audio/webm")
 
-    upload_root = get_config().audio_upload_dir.resolve()
-    target = (upload_root / ab.audio_path).resolve()
-    if not str(target).startswith(str(upload_root)) or not target.is_file():
-        raise HTTPException(status_code=404, detail={"code": "audio_file_missing"})
 
-    media = "audio/webm"
-    if target.suffix == ".wav":
-        media = "audio/wav"
-    elif target.suffix == ".ogg":
-        media = "audio/ogg"
-    elif target.suffix in {".m4a", ".mp4"}:
-        media = "audio/mp4"
-    elif target.suffix == ".mp3":
-        media = "audio/mpeg"
-    return FileResponse(target, media_type=media)
+@router.get("/api/voice/cover-audio/{request_id}")
+def get_cover_reply_audio(
+    request_id: int,
+    _actor: str = Depends(require_supervisor),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Serve replacement worker's voice reply audio from the database strictly to supervisors."""
+    req = db.get(CoverRequest, request_id)
+    if req is None or not req.reply_audio_bytes:
+        raise HTTPException(status_code=404, detail={"code": "audio_not_found"})
+    return Response(content=req.reply_audio_bytes, media_type=req.reply_audio_mime or "audio/webm")

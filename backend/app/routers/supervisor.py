@@ -202,7 +202,7 @@ def _serialize_absence_summary(ab: Absence, workers_map: dict[int, Worker], assi
         "status": ab.status,
         "created_at": ab.created_at.isoformat() + "Z",
         "updated_at": ab.updated_at.isoformat() + "Z",
-        "has_audio": bool(ab.audio_path),
+        "has_audio": bool(ab.audio_bytes or ab.audio_path),
         "transcript": ab.transcript,
         "transcript_lang": ab.transcript_lang,
         "pending_request_count": sum(1 for r in ab.cover_requests if r.status == CoverRequestStatus.PENDING.value),
@@ -792,7 +792,7 @@ def get_absence_detail(
     return {
         **summary,
         "translated_transcript": (ab.transcript_translations or {}).get(sup_lang),
-        "audio_url": f"/api/voice/audio/{ab.id}" if ab.audio_path else None,
+        "audio_url": f"/api/voice/audio/{ab.id}" if (ab.audio_bytes or ab.audio_path) else None,
         "active_plan_key": latest_plan_key,
         "active_plan_requests": active_plan_requests,
         "all_requests": requests_out,

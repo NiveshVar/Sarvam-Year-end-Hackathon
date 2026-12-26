@@ -15,6 +15,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    LargeBinary,
     String,
     Table,
     Text,
@@ -154,6 +155,8 @@ class Absence(Base):
     transcript_lang: Mapped[str | None] = mapped_column(String(16), nullable=True)
     transcript_translations: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
     audio_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    audio_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    audio_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default=AbsenceStatus.REPORTED.value, index=True)
     last_rejection_reasons: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow_naive)
@@ -182,6 +185,9 @@ class CoverRequest(Base):
     confirmed_on_supervisor_device: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     confirmed_via_call: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     confirmed_via_voice_screen: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    reply_transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reply_audio_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    reply_audio_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
     plan_approved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -198,6 +204,18 @@ class CoverRequest(Base):
     def is_link_active(self, now: datetime | None = None) -> bool:
         ref = now or utcnow_naive()
         return self.revoked_at is None and self.expires_at > ref
+
+
+class VoiceDraftClip(Base):
+    """Stores worker voice recordings in the database (PostgreSQL BYTEA / SQLite BLOB), never on disk."""
+
+    __tablename__ = "voice_draft_clips"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    worker_id: Mapped[int] = mapped_column(Integer, ForeignKey("workers.id", ondelete="CASCADE"), nullable=False, index=True)
+    audio_bytes: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    audio_mime: Mapped[str] = mapped_column(String(64), nullable=False, default="audio/webm")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow_naive)
 
 
 class CoverCall(Base):

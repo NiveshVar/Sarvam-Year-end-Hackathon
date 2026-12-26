@@ -1,9 +1,10 @@
-"""SQLAlchemy database engine and session management."""
+"""SQLAlchemy database engine and session management (PostgreSQL/Neon + SQLite fallback)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Generator
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
@@ -16,15 +17,44 @@ class Base(DeclarativeBase):
     pass
 
 
+def normalize_database_url(raw_url: str) -> str:
+    """Normalize Postgres/Neon URLs to use psycopg v3 with SSL, leaving SQLite untouched."""
+    url = raw_url.strip()
+    if url.startswith("sqlite"):
+        return url
+
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://") :]
+
+    # Require SSL for non-local PostgreSQL connections (e.g., Neon) if not already specified
+    if url.startswith("postgresql+psycopg://"):
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        is_local = host in {"localhost", "127.0.0.1", "::1"}
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        if not is_local and "sslmode" not in query:
+            query["sslmode"] = "require"
+            url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
+    return url
+
+
 def make_engine(database_url: str | None = None) -> Engine:
-    url = database_url or get_config().database_url
+    url = normalize_database_url(database_url or get_config().database_url)
     connect_args: dict[str, object] = {}
+    kwargs: dict[str, object] = {"future": True}
+
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
         if url.startswith("sqlite:///") and ":memory:" not in url:
             db_path = Path(url.removeprefix("sqlite:///"))
             db_path.parent.mkdir(parents=True, exist_ok=True)
-    engine = create_engine(url, connect_args=connect_args, future=True)
+    else:
+        kwargs["pool_pre_ping"] = True
+        kwargs["pool_recycle"] = 300
+
+    engine = create_engine(url, connect_args=connect_args, **kwargs)
 
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")

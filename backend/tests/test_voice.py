@@ -237,9 +237,10 @@ def test_voice_api_endpoints_and_fallbacks(tmp_path: Path, monkeypatch: pytest.M
         tr2 = client.get(f"/api/supervisor/absences/{ab_id}/translate?lang=en", headers=headers)
         assert tr2.status_code == 200 and tr2.json()["cached"] is True
 
-        # Audio requires supervisor auth
+        # Audio stored in DB (not disk) and requires supervisor auth
         assert client.get(f"/api/voice/audio/{ab_id}").status_code == 401
-        assert client.get(f"/api/voice/audio/{ab_id}", headers=headers).status_code == 200
+        audio_res = client.get(f"/api/voice/audio/{ab_id}", headers=headers)
+        assert audio_res.status_code == 200 and audio_res.content == b"AUDIOBYTES"
     finally:
         app.dependency_overrides.clear()
         engine.dispose()

@@ -1,50 +1,71 @@
-"""Tests for Render deployment config, startup reseeding, secret guards, and HTTPS links."""
+"""Tests for Neon PostgreSQL URL normalization, DB-only startup seeding (no auto-reseed), and persistence."""
 
 from __future__ import annotations
 
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 
 from backend.app.config import get_config, validate_production_config
-from backend.app.db import Base, make_engine, make_session_factory
+from backend.app.db import Base, make_engine, make_session_factory, normalize_database_url
 from backend.app.i18n import load_locale
-from backend.app.main import ensure_demo_db_ready
+from backend.app.main import ensure_demo_db_ready, run_additive_migrations
 from backend.app.messaging import build_cover_whatsapp_link, build_portal_whatsapp_link
-from backend.app.models import Machine, Worker
+from backend.app.models import Absence, Machine, Worker
 
 
-def test_startup_seed_only_if_empty_and_reseed_if_stale() -> None:
-    engine = make_engine("sqlite:///:memory:")
-    Base.metadata.create_all(engine)
-    factory = make_session_factory(engine)
+def test_normalize_database_url_for_neon_and_sqlite() -> None:
+    assert normalize_database_url("sqlite:///./data/test.db") == "sqlite:///./data/test.db"
+    neon = normalize_database_url("postgres://user:pass@ep-cool.neon.tech/neondb")
+    assert neon.startswith("postgresql+psycopg://")
+    assert "sslmode=require" in neon
+    neon2 = normalize_database_url("postgresql://user:pass@ep-cool.neon.tech/neondb?sslmode=verify-full")
+    assert "sslmode=verify-full" in neon2
+    local_pg = normalize_database_url("postgresql://user:pass@localhost:5432/devdb")
+    assert local_pg == "postgresql+psycopg://user:pass@localhost:5432/devdb"
+
+
+def test_startup_seeds_only_when_empty_and_never_auto_reseeds(tmp_path: Path) -> None:
+    db_file = tmp_path / "persist.db"
+    url = f"sqlite:///{db_file.as_posix()}"
     day0 = date(2026, 12, 26)
 
-    with factory() as db:
+    engine1 = make_engine(url)
+    Base.metadata.create_all(engine1)
+    run_additive_migrations(engine1)
+    with make_session_factory(engine1)() as db:
         assert ensure_demo_db_ready(db, base_today=day0) == "seeded"
         db.commit()
+        db.add(Worker(name="Persisted", phone="+91 90000 00099", language="ta", has_smartphone=True, active=True))
+        ravi = db.scalar(select(Worker).where(Worker.name == "Ravi"))
+        assert ravi is not None
+        db.add(
+            Absence(
+                worker_id=ravi.id,
+                date=day0 + timedelta(days=1),
+                shift_id="morning",
+                transcript="saved in db",
+                audio_path="db",
+                audio_bytes=b"RAW_AUDIO_BYTES",
+                audio_mime="audio/webm",
+                status="reported",
+            )
+        )
+        db.commit()
+    engine1.dispose()
+
+    # Reopen engine 30 days later -> data & audio MUST survive restart, NO auto-reseed!
+    engine2 = make_engine(url)
+    run_additive_migrations(engine2)
+    with make_session_factory(engine2)() as db:
+        assert ensure_demo_db_ready(db, base_today=day0 + timedelta(days=30)) == "kept"
+        assert db.scalar(select(Worker).where(Worker.name == "Persisted")) is not None
+        ab = db.scalar(select(Absence))
+        assert ab is not None and ab.audio_bytes == b"RAW_AUDIO_BYTES" and ab.audio_mime == "audio/webm"
         assert len(db.scalars(select(Machine)).all()) == 4
-        # Add a custom worker to verify non-stale restart preserves data
-        db.add(Worker(name="Custom", phone="+91 90000 00099", language="ta", has_smartphone=True, active=True))
-        db.commit()
-
-    # Same day (day0): keeps existing DB
-    with factory() as db:
-        assert ensure_demo_db_ready(db, base_today=day0) == "kept"
-        assert db.scalar(select(Worker).where(Worker.name == "Custom")) is not None
-
-    # Tomorrow (day0 + 1 == demo_date): still keeps existing DB
-    with factory() as db:
-        assert ensure_demo_db_ready(db, base_today=day0 + timedelta(days=1)) == "kept"
-        assert db.scalar(select(Worker).where(Worker.name == "Custom")) is not None
-
-    # Day after tomorrow (day0 + 2 > demo_date): automatically reseeds!
-    with factory() as db:
-        assert ensure_demo_db_ready(db, base_today=day0 + timedelta(days=2)) == "reseeded_stale"
-        db.commit()
-        assert db.scalar(select(Worker).where(Worker.name == "Custom")) is None
-        assert len(db.scalars(select(Worker)).all()) == 10
+    engine2.dispose()
 
 
 def test_production_config_fails_on_missing_or_default_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -62,7 +83,6 @@ def test_production_config_fails_on_missing_or_default_secrets(monkeypatch: pyte
     assert "SESSION_SECRET" in msg
     assert "PUBLIC_BASE_URL" in msg
 
-    # Valid production config (using RENDER_EXTERNAL_URL, SARVAM_API_KEY still optional)
     monkeypatch.setenv("SUPERVISOR_PIN", "839201")
     monkeypatch.setenv("SESSION_SECRET", "a-very-long-random-production-secret-key")
     monkeypatch.setenv("PUBLIC_BASE_URL", "")
@@ -71,7 +91,6 @@ def test_production_config_fails_on_missing_or_default_secrets(monkeypatch: pyte
     validate_production_config(cfg)
     assert cfg.public_base_url == "https://shift-fixer.onrender.com"
 
-    # WhatsApp and portal links use public HTTPS URL, never localhost
     portal = build_portal_whatsapp_link("+91 90000 00001", "Ravi", "ta", "tok123")
     cover = build_cover_whatsapp_link("+91 90000 00006", "Manoj", "hi", "2026-12-27", "morning", "winding_1", None, "cov456")
     assert portal["link"] == "https://shift-fixer.onrender.com/w/shift/tok123"
