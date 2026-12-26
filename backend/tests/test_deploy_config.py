@@ -104,3 +104,17 @@ def test_login_demo_reset_note_present_in_all_languages() -> None:
         bundle = load_locale(code)
         note = bundle["auth"]["demo_reset_note"]
         assert isinstance(note, str) and len(note.strip()) > 10
+
+
+def test_spa_index_sets_no_cache_header() -> None:
+    from fastapi.testclient import TestClient
+
+    from backend.app.main import FRONTEND_DIST, app
+
+    if not (FRONTEND_DIST / "index.html").is_file():
+        pytest.skip("frontend/dist/index.html not built")
+    client = TestClient(app)
+    res = client.get("/login")
+    assert res.status_code == 200
+    assert "no-store" in res.headers.get("cache-control", "")
+    assert "no-cache" in res.headers.get("cache-control", "")

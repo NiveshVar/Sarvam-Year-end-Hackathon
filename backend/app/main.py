@@ -122,5 +122,8 @@ def serve_spa(full_path: str):
             return FileResponse(candidate)
         index = FRONTEND_DIST / "index.html"
         if index.is_file():
-            return FileResponse(index)
+            return FileResponse(
+                index,
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            )
     raise HTTPException(status_code=404, detail={"code": "frontend_not_built"})
