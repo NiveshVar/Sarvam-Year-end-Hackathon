@@ -92,10 +92,34 @@ class AppConfig:
     sarvam_va_workspace_id: str
     sarvam_va_app_id: str
     sarvam_va_app_version: int
+    sarvam_va_leave_app_id: str
+    sarvam_va_leave_app_version: int
     sarvam_va_connection_id: str
     sarvam_va_agent_phone: str
     sarvam_va_webhook_secret: str
     test_call_number: str
+
+    @property
+    def live_cover_agent_configured(self) -> bool:
+        return all(
+            [
+                self.sarvam_va_api_key.strip(),
+                self.sarvam_va_org_id.strip(),
+                self.sarvam_va_workspace_id.strip(),
+                self.sarvam_va_app_id.strip(),
+            ]
+        )
+
+    @property
+    def live_leave_agent_configured(self) -> bool:
+        return all(
+            [
+                self.sarvam_va_api_key.strip(),
+                self.sarvam_va_org_id.strip(),
+                self.sarvam_va_workspace_id.strip(),
+                self.sarvam_va_leave_app_id.strip(),
+            ]
+        )
 
     @property
     def voice_agent_configured(self) -> bool:
@@ -137,7 +161,9 @@ def get_config() -> AppConfig:
         sarvam_va_org_id=os.getenv("SARVAM_VA_ORG_ID", ""),
         sarvam_va_workspace_id=os.getenv("SARVAM_VA_WORKSPACE_ID", ""),
         sarvam_va_app_id=os.getenv("SARVAM_VA_APP_ID", ""),
-        sarvam_va_app_version=int(os.getenv("SARVAM_VA_APP_VERSION", "1")),
+        sarvam_va_app_version=int(os.getenv("SARVAM_VA_APP_VERSION", "1") or "1"),
+        sarvam_va_leave_app_id=os.getenv("SARVAM_VA_LEAVE_APP_ID", ""),
+        sarvam_va_leave_app_version=int(os.getenv("SARVAM_VA_LEAVE_APP_VERSION", "2") or "2"),
         sarvam_va_connection_id=os.getenv("SARVAM_VA_CONNECTION_ID", ""),
         sarvam_va_agent_phone=os.getenv("SARVAM_VA_AGENT_PHONE", ""),
         sarvam_va_webhook_secret=os.getenv("SARVAM_VA_WEBHOOK_SECRET", ""),

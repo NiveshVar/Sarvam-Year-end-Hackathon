@@ -15,7 +15,7 @@ from backend.app.config import REPO_ROOT, load_languages_config, today_ist, vali
 from backend.app.db import Base, get_engine, make_session_factory
 from backend.app.i18n import load_locale
 from backend.app.models import Machine
-from backend.app.routers import supervisor, voice, voice_agent, worker
+from backend.app.routers import live_calls, supervisor, voice, voice_agent, worker
 from backend.app.seed import seed_demo_data
 from backend.app.voice_agent import install_secret_log_filter
 
@@ -94,6 +94,7 @@ app.include_router(supervisor.router)
 app.include_router(worker.router)
 app.include_router(voice.router)
 app.include_router(voice_agent.router)
+app.include_router(live_calls.router)
 
 
 @app.get("/api/health")

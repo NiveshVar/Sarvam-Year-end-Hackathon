@@ -322,6 +322,17 @@
     "progress_approved": "छुट्टी स्वीकृत",
     "progress_calling": "कॉल जारी",
     "progress_accepted": "स्वीकार किया",
-    "progress_confirmed": "पक्का हो गया"
+    "progress_confirmed": "पक्का हो गया",
+    "live_call_connecting": "कॉल जुड़ रही है...",
+    "live_call_connected": "कॉल जुड़ गई",
+    "live_call_listening": "सुन रहा है — अभी बोलें",
+    "live_call_speaking": "एजेंट बोल रहा है...",
+    "live_call_error": "कॉल जुड़ नहीं सकी। नीचे दिया विकल्प उपयोग करें।",
+    "live_call_mute": "म्यूट",
+    "live_call_unmute": "अनम्यूट",
+    "live_call_end": "कॉल काटें",
+    "live_call_you": "आप",
+    "live_call_agent": "एजेंट",
+    "live_call_no_speech": "कोई आवाज़ दर्ज नहीं हुई। फिर से कॉल करें या नीचे दिया फॉर्म उपयोग करें।"
   }
 }

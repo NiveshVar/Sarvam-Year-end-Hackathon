@@ -322,6 +322,17 @@
     "progress_approved": "விடுப்பு ஏற்கப்பட்டது",
     "progress_calling": "அழைக்கிறது",
     "progress_accepted": "ஏற்றுக்கொண்டார்",
-    "progress_confirmed": "உறுதி செய்யப்பட்டது"
+    "progress_confirmed": "உறுதி செய்யப்பட்டது",
+    "live_call_connecting": "அழைப்பு இணைகிறது...",
+    "live_call_connected": "அழைப்பு இணைக்கப்பட்டது",
+    "live_call_listening": "கேட்கிறது — இப்போது பேசுங்கள்",
+    "live_call_speaking": "ஏஜெண்ட் பேசுகிறது...",
+    "live_call_error": "அழைப்பு இணையவில்லை. கீழே உள்ள மாற்று வழியைப் பயன்படுத்தவும்.",
+    "live_call_mute": "ஒலி அடக்கு",
+    "live_call_unmute": "ஒலி திற",
+    "live_call_end": "அழைப்பை முடி",
+    "live_call_you": "நீங்கள்",
+    "live_call_agent": "ஏஜெண்ட்",
+    "live_call_no_speech": "பேச்சு பதிவாகவில்லை. மீண்டும் அழைக்கவும் அல்லது கீழே உள்ள படிவத்தைப் பயன்படுத்தவும்."
   }
 }

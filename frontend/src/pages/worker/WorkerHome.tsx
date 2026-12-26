@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ApiError, getWorkerToken, setWorkerToken, workerApiRequest } from '../../api/client';
+import { LiveCallPanel, type LiveCallConfig, type LiveTranscriptLine } from '../../components/LiveCallPanel';
 import { StatusBadge, absenceStatusTone } from '../../components/StatusBadge';
 import { useI18n } from '../../i18n/I18nProvider';
 
@@ -95,6 +96,9 @@ export const WorkerHomePage: React.FC = () => {
   const [answeredCallId, setAnsweredCallId] = useState<number | null>(null);
   const [callTtsUrl, setCallTtsUrl] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState<ReplyDraft | null>(null);
+  const [liveCoverConfig, setLiveCoverConfig] = useState<LiveCallConfig | null>(null);
+  const [liveCoverTranscript, setLiveCoverTranscript] = useState<string | null>(null);
+  const [liveCoverAnswer, setLiveCoverAnswer] = useState<'yes' | 'no' | 'unclear' | null>(null);
   const [callBusy, setCallBusy] = useState(false);
 
   // Outbound "Call agent" leave-request UI state
@@ -103,6 +107,7 @@ export const WorkerHomePage: React.FC = () => {
   const [formShift, setFormShift] = useState('morning');
   const [formReason, setFormReason] = useState('');
   const [recordingMode, setRecordingMode] = useState<'none' | 'agent' | 'reply'>('none');
+  const [liveLeaveConfig, setLiveLeaveConfig] = useState<LiveCallConfig | null>(null);
   const [processingVoice, setProcessingVoice] = useState(false);
   const [agentDraft, setAgentDraft] = useState<AgentDraft | null>(null);
 
@@ -136,15 +141,15 @@ export const WorkerHomePage: React.FC = () => {
     void load();
   }, [load]);
 
-  // Poll every 4 seconds while page is open for Incoming calls and status updates
+  // Poll every 4 seconds while page is open (paused during recording or live call)
   useEffect(() => {
     const id = window.setInterval(() => {
-      if (!document.hidden && recordingMode === 'none') {
+      if (!document.hidden && recordingMode === 'none' && !liveLeaveConfig && !liveCoverConfig) {
         void load();
       }
     }, 4000);
     return () => window.clearInterval(id);
-  }, [load, recordingMode]);
+  }, [load, recordingMode, liveLeaveConfig, liveCoverConfig]);
 
   // Ring when a new incoming call arrives and Ready for calls is enabled
   const incomingCall = data?.incoming_calls[0] || null;
@@ -187,7 +192,20 @@ export const WorkerHomePage: React.FC = () => {
   const handleAnswerIncoming = async (call: IncomingCall) => {
     setAnsweredCallId(call.id);
     setReplyDraft(null);
+    setLiveCoverTranscript(null);
+    setLiveCoverAnswer(null);
+    setLiveCoverConfig(null);
     setError(null);
+    // Try true live two-way Sarvam Voice Agent call first
+    try {
+      const cfg = await workerApiRequest<LiveCallConfig>(`/api/worker/me/calls/${call.id}/live-config`);
+      if (cfg.configured) {
+        setLiveCoverConfig(cfg);
+        return;
+      }
+    } catch {
+      // Fall back to voice-note / buttons below
+    }
     const token = getWorkerToken();
     try {
       const res = await fetch(`/api/worker/me/calls/${call.id}/tts`, {
@@ -200,6 +218,98 @@ export const WorkerHomePage: React.FC = () => {
       }
     } catch {
       // Text prompt remains visible
+    }
+  };
+
+  const handleStartCallAgent = async () => {
+    setError(null);
+    setNotice(null);
+    setAgentDraft(null);
+    setShowForm(false);
+    try {
+      const cfg = await workerApiRequest<LiveCallConfig>('/api/worker/me/live-leave-config');
+      if (cfg.configured) {
+        setLiveLeaveConfig(cfg);
+        return;
+      }
+    } catch {
+      // Fall back to recording or form
+    }
+    void startRecording('agent');
+  };
+
+  const handleLiveLeaveFinished = async (messages: LiveTranscriptLine[]) => {
+    setLiveLeaveConfig(null);
+    if (messages.length === 0) {
+      setError(t('voice.live_call_no_speech'));
+      setShowForm(true);
+      return;
+    }
+    setProcessingVoice(true);
+    try {
+      const ext = await workerApiRequest<{
+        transcript: string;
+        extraction: { intent: string; date_iso: string | null; shift_id: string | null; reason: string | null };
+        ready_to_confirm: boolean;
+      }>('/api/worker/me/live-leave-extract', {
+        method: 'POST',
+        body: JSON.stringify({ messages }),
+      });
+      const dateIso = ext.extraction.date_iso;
+      const shiftId = ext.extraction.shift_id;
+      const reason = ext.extraction.reason;
+      if (dateIso) setFormDate(dateIso);
+      if (shiftId) setFormShift(shiftId);
+      if (reason) setFormReason(reason);
+      const readback =
+        dateIso && shiftId
+          ? reason
+            ? t('voice.readback_with_reason', { date: dateIso, shift: t(`shifts.${shiftId}`), reason })
+            : t('voice.readback_no_reason', { date: dateIso, shift: t(`shifts.${shiftId}`) })
+          : t('voice.ask_missing');
+      setAgentDraft({
+        audio_id: '',
+        transcript: ext.transcript,
+        transcript_lang: data?.worker.language || 'ta',
+        extraction: ext.extraction,
+        ready_to_confirm: ext.ready_to_confirm,
+        readback_text: readback,
+        readback_audio_b64: null,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('voice.live_call_error'));
+      setShowForm(true);
+    } finally {
+      setProcessingVoice(false);
+    }
+  };
+
+  const handleLiveCoverFinished = async (callId: number, messages: LiveTranscriptLine[], vars: Record<string, string>) => {
+    setLiveCoverConfig(null);
+    if (messages.length === 0) {
+      setError(t('voice.live_call_no_speech'));
+      return;
+    }
+    setProcessingVoice(true);
+    try {
+      const ext = await workerApiRequest<{ transcript: string; answer: 'yes' | 'no' | 'unclear' }>(
+        `/api/worker/me/calls/${callId}/live-extract`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ messages }),
+        },
+      );
+      setLiveCoverTranscript(ext.transcript);
+      const varAns = (vars.answer || '').trim().toLowerCase();
+      if (varAns === 'yes' || varAns === 'no') {
+        setLiveCoverAnswer(varAns);
+      } else {
+        setLiveCoverAnswer(ext.answer);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('voice.live_call_error'));
+    } finally {
+      setProcessingVoice(false);
     }
   };
 
@@ -245,7 +355,15 @@ export const WorkerHomePage: React.FC = () => {
               body: form,
             });
             if (!res.ok) {
-              setError(t('voice.audio_unavailable'));
+              let detailMsg = t('voice.audio_unavailable');
+              try {
+                const errJson = await res.json();
+                const d = errJson?.detail;
+                if (d?.message || d?.code) detailMsg = String(d.message || d.code);
+              } catch {
+                // Keep default message
+              }
+              setError(detailMsg);
               setShowForm(true);
               return;
             }
@@ -306,7 +424,7 @@ export const WorkerHomePage: React.FC = () => {
           date: formDate,
           shift_id: formShift,
           reason: formReason.trim() || null,
-          audio_id: useAgentDraft && agentDraft ? agentDraft.audio_id : null,
+          audio_id: useAgentDraft && agentDraft?.audio_id ? agentDraft.audio_id : null,
           transcript: useAgentDraft && agentDraft ? agentDraft.transcript : null,
           transcript_lang: useAgentDraft && agentDraft ? agentDraft.transcript_lang : null,
         }),
@@ -332,12 +450,17 @@ export const WorkerHomePage: React.FC = () => {
         body: JSON.stringify({
           decision,
           via_voice_screen: viaVoice,
-          reply_transcript: viaVoice && replyDraft ? replyDraft.transcript : null,
+          reply_transcript: viaVoice
+            ? liveCoverTranscript || (replyDraft ? replyDraft.transcript : null)
+            : null,
           reply_audio_id: viaVoice && replyDraft ? replyDraft.audio_id : null,
         }),
       });
       setAnsweredCallId(null);
       setReplyDraft(null);
+      setLiveCoverConfig(null);
+      setLiveCoverTranscript(null);
+      setLiveCoverAnswer(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('labels.error'));
@@ -422,10 +545,61 @@ export const WorkerHomePage: React.FC = () => {
                   {t('voice.answer_call')}
                 </button>
               </div>
+            ) : liveCoverConfig ? (
+              <LiveCallPanel
+                config={liveCoverConfig}
+                title={t('voice.incoming_call')}
+                onFinished={(msgs, vars) => void handleLiveCoverFinished(incomingCall.id, msgs, vars)}
+                onError={(msg) => {
+                  setLiveCoverConfig(null);
+                  setError(msg);
+                }}
+              />
             ) : (
               <div className="space-y-3">
                 <p className="text-base font-medium leading-snug">{incomingPrompt(incomingCall)}</p>
                 {callTtsUrl && <audio controls autoPlay src={callTtsUrl} className="w-full" />}
+
+                {liveCoverTranscript && !processingVoice && (
+                  <div className="p-3 border border-primary rounded-md bg-bg space-y-2">
+                    <div className="text-xs font-semibold text-ink/70">{t('voice.heard_label')}</div>
+                    <p className="text-sm whitespace-pre-line">{liveCoverTranscript}</p>
+                    <p className="text-sm font-semibold">
+                      {liveCoverAnswer === 'yes'
+                        ? t('voice.repeat_yes')
+                        : liveCoverAnswer === 'no'
+                          ? t('voice.repeat_no')
+                          : t('voice.repeat_unclear')}
+                    </p>
+                    {liveCoverAnswer === 'yes' && (
+                      <button
+                        type="button"
+                        disabled={callBusy}
+                        onClick={() => void respondToCall(incomingCall.id, 'accept', true)}
+                        className="btn-ok w-full"
+                      >
+                        {t('voice.confirm_yes')}
+                      </button>
+                    )}
+                    {liveCoverAnswer === 'no' && (
+                      <button
+                        type="button"
+                        disabled={callBusy}
+                        onClick={() => void respondToCall(incomingCall.id, 'decline', true)}
+                        className="btn-danger w-full"
+                      >
+                        {t('voice.confirm_no')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleAnswerIncoming(incomingCall)}
+                      className="btn-secondary w-full"
+                    >
+                      {t('voice.try_again')}
+                    </button>
+                  </div>
+                )}
 
                 {recordingMode === 'reply' ? (
                   <button type="button" onClick={stopRecording} className="btn-danger w-full">
@@ -521,9 +695,22 @@ export const WorkerHomePage: React.FC = () => {
 
         {/* Call agent / typed leave request */}
         <section className="space-y-2">
-          {!agentDraft && !showForm && recordingMode !== 'agent' && !processingVoice && (
+          {liveLeaveConfig && (
+            <LiveCallPanel
+              config={liveLeaveConfig}
+              title={t('voice.call_agent')}
+              onFinished={(msgs) => void handleLiveLeaveFinished(msgs)}
+              onError={(msg) => {
+                setLiveLeaveConfig(null);
+                setError(msg);
+                setShowForm(true);
+              }}
+            />
+          )}
+
+          {!liveLeaveConfig && !agentDraft && !showForm && recordingMode !== 'agent' && !processingVoice && (
             <div className="grid grid-cols-1 gap-2">
-              <button type="button" onClick={() => void startRecording('agent')} className="btn-primary w-full text-base">
+              <button type="button" onClick={() => void handleStartCallAgent()} className="btn-primary w-full text-base">
                 {t('voice.call_agent')}
               </button>
               <button type="button" onClick={() => setShowForm(true)} className="btn-secondary w-full text-sm">
@@ -550,7 +737,7 @@ export const WorkerHomePage: React.FC = () => {
               <h2 className="text-base font-bold text-primary">{t('voice.understood_label')}</h2>
               <div className="p-2 border border-border rounded bg-bg text-sm">
                 <div className="text-xs font-semibold text-ink/70">{t('voice.heard_label')}</div>
-                <p>{agentDraft.transcript}</p>
+                <p className="whitespace-pre-line">{agentDraft.transcript}</p>
               </div>
               <p className="text-sm font-medium">
                 {agentDraft.ready_to_confirm ? agentDraft.readback_text : t('voice.ask_missing')}
@@ -597,7 +784,7 @@ export const WorkerHomePage: React.FC = () => {
               <button type="submit" disabled={callBusy} className="btn-ok w-full">
                 {t('voice.confirm_and_send')}
               </button>
-              <button type="button" onClick={() => void startRecording('agent')} className="btn-secondary w-full">
+              <button type="button" onClick={() => void handleStartCallAgent()} className="btn-secondary w-full">
                 {t('voice.try_again')}
               </button>
             </form>

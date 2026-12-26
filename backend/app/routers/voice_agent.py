@@ -10,6 +10,7 @@ Rules enforced:
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 from typing import Any
 
@@ -125,12 +126,30 @@ async def voice_agent_webhook(
     Accepts X-Webhook-Secret header (preferred) or ?secret= query param (redacted from logs).
     """
     expected_secret = get_config().sarvam_va_webhook_secret.strip()
+    if not expected_secret:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "invalid_webhook_secret"})
+
+    raw_body = await request.body()
+    sarvam_sig = (request.headers.get("sarvam-signature") or "").strip()
+    sarvam_ts = (request.headers.get("sarvam-timestamp") or "").strip()
     supplied_secret = (request.headers.get("x-webhook-secret") or secret or "").strip()
-    if not expected_secret or not supplied_secret or not hmac.compare_digest(supplied_secret, expected_secret):
+
+    authorized = False
+    if sarvam_sig and sarvam_ts:
+        signed_payload = f"{sarvam_ts}.".encode("utf-8") + raw_body
+        expected_hex = hmac.new(expected_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+        candidate_hex = sarvam_sig.removeprefix("sha256=").strip()
+        authorized = hmac.compare_digest(candidate_hex.lower(), expected_hex.lower())
+    elif supplied_secret:
+        authorized = hmac.compare_digest(supplied_secret, expected_secret)
+
+    if not authorized:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail={"code": "invalid_webhook_secret"})
 
     try:
-        payload = await request.json()
+        import json
+
+        payload = json.loads(raw_body.decode("utf-8"))
     except ValueError:
         raise HTTPException(status_code=400, detail={"code": "invalid_json"})
 
