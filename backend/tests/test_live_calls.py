@@ -115,6 +115,7 @@ def test_live_configs_and_extractors_validate_strictly(tmp_path, monkeypatch: py
         assert data["app_id"] == "leave-app-1"
         assert data["version"] == 2
         assert data["agent_variables"]["worker_name"] == "Ravi"
+        assert (today_ist() + timedelta(days=1)).isoformat() in data["agent_variables"]["upcoming_shifts"]
         assert "test-va-secret-key-do-not-leak" not in leave_cfg.text
 
         # Create tomorrow morning absence for Ravi and approve leave -> Kumar gets incoming cover call

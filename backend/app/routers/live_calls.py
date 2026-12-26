@@ -23,7 +23,7 @@ from backend.app.auth import require_worker
 from backend.app.config import AppConfig, get_config, supported_language_codes, today_ist
 from backend.app.db import get_db
 from backend.app.i18n import translate
-from backend.app.models import Absence, CoverRequest, Shift, Worker
+from backend.app.models import Absence, Assignment, CoverRequest, Shift, Worker
 from backend.app.routers.voice import _classify_yes_no_strict
 from backend.app.sarvam import SarvamError, extract_absence_intent
 from backend.app.voice_agent import language_name_for_code
@@ -173,6 +173,24 @@ def get_live_leave_config(
 
     chosen_lang = lang if (lang and lang in supported_language_codes()) else worker.language
     lang_name = language_name_for_code(chosen_lang)
+    today = today_ist()
+    shifts_map = {s.id: s for s in db.scalars(select(Shift)).all()}
+    upcoming = db.scalars(
+        select(Assignment)
+        .where(Assignment.worker_id == worker.id, Assignment.date >= today)
+        .order_by(Assignment.date.asc(), Assignment.shift_id.asc())
+        .limit(14)
+    ).all()
+    if upcoming:
+        upcoming_text = "; ".join(
+            f"{a.date.isoformat()} {translate(chosen_lang, f'shifts.{a.shift_id}')} "
+            f"({shifts_map[a.shift_id].start_time if a.shift_id in shifts_map else ''}-"
+            f"{shifts_map[a.shift_id].end_time if a.shift_id in shifts_map else ''}) "
+            f"on {translate(chosen_lang, f'machines.{a.machine_id}')}"
+            for a in upcoming
+        )
+    else:
+        upcoming_text = "None scheduled"
     return {
         "configured": True,
         "org_id": cfg.sarvam_va_org_id.strip(),
@@ -184,7 +202,8 @@ def get_live_leave_config(
         "agent_variables": {
             "worker_name": worker.name,
             "language": lang_name,
-            "today": today_ist().isoformat(),
+            "today": today.isoformat(),
+            "upcoming_shifts": upcoming_text,
         },
     }
 
