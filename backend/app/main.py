@@ -15,7 +15,7 @@ from backend.app.config import REPO_ROOT, load_languages_config, today_ist, vali
 from backend.app.db import Base, get_engine, make_session_factory
 from backend.app.i18n import load_locale
 from backend.app.models import Assignment, AuditLog, Machine
-from backend.app.routers import supervisor, worker
+from backend.app.routers import supervisor, voice, worker
 from backend.app.seed import reset_demo, seed_demo_data
 
 FRONTEND_DIST = REPO_ROOT / "frontend" / "dist"
@@ -63,6 +63,12 @@ async def lifespan(_app: FastAPI):
     validate_production_config()
     engine = get_engine()
     Base.metadata.create_all(engine)
+    # Safe additive column check for existing SQLite files
+    if str(engine.url).startswith("sqlite"):
+        with engine.begin() as conn:
+            cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(absences)").fetchall()}
+            if "transcript_translations" not in cols:
+                conn.exec_driver_sql("ALTER TABLE absences ADD COLUMN transcript_translations JSON")
     session_factory = make_session_factory(engine)
     with session_factory() as db:
         ensure_demo_db_ready(db)
@@ -70,9 +76,10 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Shift Fixer", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Shift Fixer", version="0.4.0", lifespan=lifespan)
 app.include_router(supervisor.router)
 app.include_router(worker.router)
+app.include_router(voice.router)
 
 
 @app.get("/api/health")

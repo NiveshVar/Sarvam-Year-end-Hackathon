@@ -242,5 +242,24 @@
     "back_to_request": "विवरण देखें",
     "current_machine": "इस शिफ्ट में वर्तमान मशीन",
     "no_shift_assigned": "अभी इस शिफ्ट के लिए कोई मशीन तय नहीं है।"
+  },
+  "voice": {
+    "speak_button": "बोलकर बताएं (30 सेकंड तक)",
+    "stop_recording": "रिकॉर्डिंग रोकें",
+    "recording_seconds": "रिकॉर्ड हो रहा है ({seconds} / 30 सेकंड)...",
+    "processing": "आपका संदेश समझा जा रहा है...",
+    "heard_label": "हमने यह सुना",
+    "understood_label": "भेजने से पहले जांचें",
+    "readback_with_reason": "आप {date} को {shift} शिफ्ट में {reason} के कारण नहीं आ सकते। भेजने के लिए पुष्टि करें।",
+    "readback_no_reason": "आप {date} को {shift} शिफ्ट में नहीं आ सकते। भेजने के लिए पुष्टि करें।",
+    "readback_unclear": "भेजने से पहले नीचे तारीख और शिफ्ट चुनें।",
+    "confirm_and_send": "पुष्टि करें और भेजें",
+    "use_form_instead": "टाइप या बटन से चुनें",
+    "hear_request": "मेरी भाषा में सुनें",
+    "audio_unavailable": "आवाज लोड नहीं हुई। कृपया नीचे दिए गए बटन का उपयोग करें।",
+    "mic_unavailable": "माइक उपलब्ध नहीं है। कृपया नीचे दिए गए फॉर्म का उपयोग करें।",
+    "translate_button": "अनुवाद करें",
+    "translating": "अनुवाद हो रहा है...",
+    "play_readback": "वापस सुनें"
   }
 }

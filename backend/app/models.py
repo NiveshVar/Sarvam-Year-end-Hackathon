@@ -148,6 +148,7 @@ class Absence(Base):
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     transcript: Mapped[str | None] = mapped_column(Text, nullable=True)
     transcript_lang: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    transcript_translations: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
     audio_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default=AbsenceStatus.REPORTED.value, index=True)
     last_rejection_reasons: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)

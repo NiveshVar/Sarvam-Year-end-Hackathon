@@ -765,7 +765,7 @@ def get_absence_detail(
 
     return {
         **summary,
-        "translated_transcript": None,  # Populated in Phase 4 when Sarvam translation runs
+        "translated_transcript": (ab.transcript_translations or {}).get(sup_lang),
         "audio_url": f"/api/voice/audio/{ab.id}" if ab.audio_path else None,
         "active_plan_key": latest_plan_key,
         "active_plan_requests": active_plan_requests,

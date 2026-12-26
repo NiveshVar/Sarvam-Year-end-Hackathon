@@ -6,21 +6,21 @@
       "native_name": "English",
       "bcp47": "en-IN",
       "font_family": "Noto Sans",
-      "tts_speaker": null
+      "tts_speaker": "aparna_en_companion"
     },
     {
       "code": "ta",
       "native_name": "தமிழ்",
       "bcp47": "ta-IN",
       "font_family": "Noto Sans Tamil",
-      "tts_speaker": null
+      "tts_speaker": "nila_ta_customer"
     },
     {
       "code": "hi",
       "native_name": "हिन्दी",
       "bcp47": "hi-IN",
       "font_family": "Noto Sans Devanagari",
-      "tts_speaker": null
+      "tts_speaker": "aparna_hi_customer"
     }
   ]
 }

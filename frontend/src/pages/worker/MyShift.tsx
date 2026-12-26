@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ApiError, apiRequest } from '../../api/client';
 import { StatusBadge, absenceStatusTone, coverStatusTone } from '../../components/StatusBadge';
@@ -32,6 +32,24 @@ interface PortalData {
   cover_requests: PortalCover[];
 }
 
+interface VoiceDraft {
+  audio_id: string;
+  transcript: string;
+  transcript_lang: string;
+  extraction: {
+    intent: string;
+    date_iso: string | null;
+    shift_id: string | null;
+    reason: string | null;
+    unclear_fields: string[];
+  };
+  needs_clarification: boolean;
+  readback_text: string;
+  readback_audio_b64: string | null;
+}
+
+const MAX_RECORD_SECONDS = 30;
+
 export const MyShiftPage: React.FC = () => {
   const { token } = useParams<{ token: string }>();
   const { t, setLang } = useI18n();
@@ -46,6 +64,38 @@ export const MyShiftPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [reportedMsg, setReportedMsg] = useState<string | null>(null);
 
+  // Voice recording state
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [processingVoice, setProcessingVoice] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [draft, setDraft] = useState<VoiceDraft | null>(null);
+  const [draftDate, setDraftDate] = useState('');
+  const [draftShift, setDraftShift] = useState('morning');
+  const [draftReason, setDraftReason] = useState('');
+
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const timerRef = useRef<number | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const stopTimerAndTracks = () => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((tr) => tr.stop());
+      streamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopTimerAndTracks();
+    };
+  }, []);
+
   const load = useCallback(async () => {
     if (!token) return;
     setLoading(true);
@@ -58,6 +108,8 @@ export const MyShiftPage: React.FC = () => {
       const firstOpen = res.upcoming_shifts.find((s) => !s.absence_id);
       if (firstOpen) {
         setSelectedSlot(`${firstOpen.date}|${firstOpen.shift_id}`);
+        setDraftDate(firstOpen.date);
+        setDraftShift(firstOpen.shift_id);
       }
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
@@ -73,6 +125,126 @@ export const MyShiftPage: React.FC = () => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const uploadVoiceBlob = async (blob: Blob) => {
+    if (!token) return;
+    setProcessingVoice(true);
+    setVoiceNotice(null);
+    setDraft(null);
+    try {
+      const form = new FormData();
+      const ext = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
+      form.append('file', blob, `recording.${ext}`);
+      const res = await fetch(`/api/worker/portal/${token}/voice-draft`, { method: 'POST', body: form });
+      if (!res.ok) {
+        setVoiceNotice(t('voice.audio_unavailable'));
+        setShowForm(true);
+        return;
+      }
+      const d = (await res.json()) as VoiceDraft;
+      setDraft(d);
+      setDraftDate(d.extraction.date_iso || draftDate || new Date().toISOString().slice(0, 10));
+      setDraftShift(d.extraction.shift_id || draftShift || 'morning');
+      setDraftReason(d.extraction.reason || '');
+    } catch {
+      setVoiceNotice(t('voice.audio_unavailable'));
+      setShowForm(true);
+    } finally {
+      setProcessingVoice(false);
+    }
+  };
+
+  const startRecording = async () => {
+    if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
+      setVoiceNotice(t('voice.mic_unavailable'));
+      setShowForm(true);
+      return;
+    }
+    setVoiceNotice(null);
+    setDraft(null);
+    setShowForm(false);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const mime = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(chunksRef.current, { type: mime });
+        stopTimerAndTracks();
+        setRecording(false);
+        setRecordSeconds(0);
+        if (blob.size > 0) {
+          void uploadVoiceBlob(blob);
+        } else {
+          setVoiceNotice(t('voice.audio_unavailable'));
+          setShowForm(true);
+        }
+      };
+
+      recorder.start();
+      setRecording(true);
+      setRecordSeconds(0);
+      timerRef.current = window.setInterval(() => {
+        setRecordSeconds((prev) => {
+          if (prev + 1 >= MAX_RECORD_SECONDS) {
+            if (recorderRef.current && recorderRef.current.state === 'recording') {
+              recorderRef.current.stop();
+            }
+            return MAX_RECORD_SECONDS;
+          }
+          return prev + 1;
+        });
+      }, 1000);
+    } catch {
+      stopTimerAndTracks();
+      setVoiceNotice(t('voice.mic_unavailable'));
+      setShowForm(true);
+    }
+  };
+
+  const stopRecording = () => {
+    if (recorderRef.current && recorderRef.current.state === 'recording') {
+      recorderRef.current.stop();
+    }
+  };
+
+  const handleConfirmVoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !draft || !draftDate || !draftShift) return;
+    setSubmitting(true);
+    setError(null);
+    setReportedMsg(null);
+    try {
+      await apiRequest(
+        `/api/worker/portal/${token}/voice-confirm`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            audio_id: draft.audio_id,
+            date: draftDate,
+            shift_id: draftShift,
+            reason: draftReason.trim() || null,
+            transcript: draft.transcript,
+            transcript_lang: draft.transcript_lang,
+          }),
+        },
+        false,
+      );
+      setDraft(null);
+      setReportedMsg(t('worker.absence_reported'));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('labels.error'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmitAbsence = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -150,6 +322,11 @@ export const MyShiftPage: React.FC = () => {
             {error}
           </div>
         )}
+        {voiceNotice && (
+          <div role="alert" className="card border-warn text-warn text-sm font-medium">
+            {voiceNotice}
+          </div>
+        )}
         {reportedMsg && (
           <div className="card border-ok text-ok text-sm font-medium">{reportedMsg}</div>
         )}
@@ -210,17 +387,115 @@ export const MyShiftPage: React.FC = () => {
           )}
         </section>
 
-        {/* Report absence action (typed/button flow; voice button added in Phase 4) */}
-        {availableShifts.length > 0 && !showForm && (
-          <button
-            type="button"
-            onClick={() => setShowForm(true)}
-            className="btn-danger w-full text-base"
-          >
-            {t('worker.cant_come')}
-          </button>
+        {/* Voice + typed absence report actions */}
+        {availableShifts.length > 0 && !showForm && !draft && (
+          <div className="space-y-2">
+            {!recording && !processingVoice && (
+              <>
+                <button type="button" onClick={() => void startRecording()} className="btn-primary w-full text-base">
+                  {t('voice.speak_button')}
+                </button>
+                <button type="button" onClick={() => setShowForm(true)} className="btn-danger w-full text-base">
+                  {t('worker.cant_come')}
+                </button>
+              </>
+            )}
+
+            {recording && (
+              <div className="card border-danger space-y-3 text-center">
+                <p className="text-sm font-semibold text-danger">
+                  {t('voice.recording_seconds', { seconds: recordSeconds })}
+                </p>
+                <button type="button" onClick={stopRecording} className="btn-danger w-full">
+                  {t('voice.stop_recording')}
+                </button>
+              </div>
+            )}
+
+            {processingVoice && (
+              <div className="card text-sm text-center font-medium">{t('voice.processing')}</div>
+            )}
+          </div>
         )}
 
+        {/* Voice confirmation screen before saving */}
+        {draft && (
+          <form onSubmit={(e) => void handleConfirmVoice(e)} className="card border-primary space-y-3">
+            <h2 className="text-base font-bold text-primary">{t('voice.understood_label')}</h2>
+            <div className="p-3 border border-border rounded-md bg-bg text-sm space-y-1">
+              <div className="text-xs font-semibold text-ink/70">{t('voice.heard_label')}</div>
+              <p>{draft.transcript}</p>
+            </div>
+            <p className="text-sm font-medium">{draft.readback_text}</p>
+            {draft.readback_audio_b64 && (
+              <audio
+                controls
+                className="w-full"
+                src={`data:audio/mpeg;base64,${draft.readback_audio_b64}`}
+              />
+            )}
+
+            <div>
+              <label htmlFor="vd-date" className="block text-sm font-medium mb-1">
+                {t('absence.date')}
+              </label>
+              <input
+                id="vd-date"
+                type="date"
+                value={draftDate}
+                onChange={(e) => setDraftDate(e.target.value)}
+                className="input-field text-sm"
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="vd-shift" className="block text-sm font-medium mb-1">
+                {t('absence.shift')}
+              </label>
+              <select
+                id="vd-shift"
+                value={draftShift}
+                onChange={(e) => setDraftShift(e.target.value)}
+                className="input-field text-sm"
+                required
+              >
+                <option value="morning">{t('shifts.morning')}</option>
+                <option value="afternoon">{t('shifts.afternoon')}</option>
+                <option value="night">{t('shifts.night')}</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="vd-reason" className="block text-sm font-medium mb-1">
+                {t('worker.reason_optional')}
+              </label>
+              <input
+                id="vd-reason"
+                type="text"
+                value={draftReason}
+                onChange={(e) => setDraftReason(e.target.value)}
+                className="input-field text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              <button type="submit" disabled={submitting} className="btn-ok w-full">
+                {submitting ? t('labels.loading') : t('voice.confirm_and_send')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(null);
+                  setShowForm(true);
+                }}
+                className="btn-secondary w-full"
+              >
+                {t('voice.use_form_instead')}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Typed / button fallback always available */}
         {showForm && (
           <form onSubmit={(e) => void handleSubmitAbsence(e)} className="card border-danger space-y-3">
             <h2 className="text-base font-bold text-ink">{t('worker.report_title')}</h2>

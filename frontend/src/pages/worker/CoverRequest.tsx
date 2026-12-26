@@ -30,6 +30,35 @@ export const CoverRequestPage: React.FC = () => {
   const [invalidLink, setInvalidLink] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [ttsLoading, setTtsLoading] = useState(false);
+  const [ttsUrl, setTtsUrl] = useState<string | null>(null);
+  const [ttsError, setTtsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (ttsUrl) URL.revokeObjectURL(ttsUrl);
+    };
+  }, [ttsUrl]);
+
+  const loadTts = async () => {
+    if (!token || ttsLoading) return;
+    setTtsLoading(true);
+    setTtsError(null);
+    try {
+      const res = await fetch(`/api/worker/cover/${token}/tts`);
+      if (!res.ok) {
+        setTtsError(t('voice.audio_unavailable'));
+        return;
+      }
+      const blob = await res.blob();
+      if (ttsUrl) URL.revokeObjectURL(ttsUrl);
+      setTtsUrl(URL.createObjectURL(blob));
+    } catch {
+      setTtsError(t('voice.audio_unavailable'));
+    } finally {
+      setTtsLoading(false);
+    }
+  };
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -171,6 +200,16 @@ export const CoverRequestPage: React.FC = () => {
           {data.status === 'pending' && (
             <div className="space-y-3 pt-2">
               <p className="text-base font-medium leading-snug">{promptText}</p>
+              <button
+                type="button"
+                disabled={ttsLoading}
+                onClick={() => void loadTts()}
+                className="btn-secondary w-full text-sm"
+              >
+                {ttsLoading ? t('labels.loading') : t('voice.hear_request')}
+              </button>
+              {ttsUrl && <audio controls autoPlay src={ttsUrl} className="w-full" />}
+              {ttsError && <p className="text-xs text-warn font-medium">{ttsError}</p>}
               <p className="text-xs text-ink/70">
                 {t('absence.expires_at', { time: new Date(data.expires_at).toLocaleString() })}
               </p>

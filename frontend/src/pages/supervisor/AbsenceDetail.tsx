@@ -1,18 +1,63 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { apiRequest } from '../../api/client';
+import { apiRequest, getToken } from '../../api/client';
 import { StatusBadge, absenceStatusTone, coverStatusTone } from '../../components/StatusBadge';
 import { useI18n } from '../../i18n/I18nProvider';
 import type { AbsenceDetailDTO, CoverRequestDTO } from '../../types';
 
 export const AbsenceDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
-  const { t, langLabel } = useI18n();
+  const { t, lang, langLabel } = useI18n();
   const [detail, setDetail] = useState<AbsenceDetailDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [audioBlobUrl, setAudioBlobUrl] = useState<string | null>(null);
+  const [translatedText, setTranslatedText] = useState<string | null>(null);
+  const [translating, setTranslating] = useState(false);
+  const [translateError, setTranslateError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (audioBlobUrl) URL.revokeObjectURL(audioBlobUrl);
+    };
+  }, [audioBlobUrl]);
+
+  useEffect(() => {
+    if (!detail?.audio_url) return;
+    let cancelled = false;
+    const token = getToken();
+    fetch(detail.audio_url, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!cancelled && blob) {
+          setAudioBlobUrl(URL.createObjectURL(blob));
+        }
+      })
+      .catch(() => {
+        // Leave audio player hidden if fetch fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detail?.audio_url]);
+
+  const handleTranslate = async () => {
+    if (!detail || !detail.transcript) return;
+    setTranslating(true);
+    setTranslateError(null);
+    try {
+      const res = await apiRequest<{ translated_transcript: string | null }>(
+        `/api/supervisor/absences/${detail.id}/translate?lang=${encodeURIComponent(lang)}`,
+      );
+      setTranslatedText(res.translated_transcript);
+    } catch (err) {
+      setTranslateError(err instanceof Error ? err.message : t('labels.error'));
+    } finally {
+      setTranslating(false);
+    }
+  };
 
   const load = useCallback(async () => {
     if (!id) return;
@@ -196,19 +241,39 @@ export const AbsenceDetailPage: React.FC = () => {
       <section className="card grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="space-y-2">
           <h2 className="text-base font-semibold text-primary">{t('absence.audio_title')}</h2>
-          {detail.audio_url ? (
-            <audio controls src={detail.audio_url} className="w-full" />
+          {audioBlobUrl ? (
+            <audio controls src={audioBlobUrl} className="w-full" />
           ) : (
             <p className="text-sm text-ink/70">{t('absence.no_audio')}</p>
           )}
         </div>
         <div className="space-y-2">
           <h2 className="text-base font-semibold text-primary">{t('absence.transcript_original')}</h2>
-          <p className="text-sm">{detail.transcript || t('absence.no_transcript')}</p>
-          {detail.translated_transcript && (
-            <div className="pt-2 border-t border-border">
-              <div className="text-xs font-semibold text-ink/70">{t('absence.transcript_translated')}</div>
-              <p className="text-sm">{detail.translated_transcript}</p>
+          <p className="text-sm">
+            {detail.transcript || t('absence.no_transcript')}
+            {detail.transcript && detail.transcript_lang && (
+              <span className="ml-2 text-xs text-ink/70">({langLabel(detail.transcript_lang)})</span>
+            )}
+          </p>
+          {detail.transcript && (
+            <div className="pt-2 border-t border-border space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-ink/70">
+                  {t('absence.transcript_translated')} ({langLabel(lang)})
+                </div>
+                <button
+                  type="button"
+                  disabled={translating}
+                  onClick={() => void handleTranslate()}
+                  className="btn-secondary text-xs"
+                >
+                  {translating ? t('voice.translating') : t('voice.translate_button')}
+                </button>
+              </div>
+              {(translatedText || detail.translated_transcript) && (
+                <p className="text-sm">{translatedText || detail.translated_transcript}</p>
+              )}
+              {translateError && <p className="text-xs text-danger">{translateError}</p>}
             </div>
           )}
         </div>

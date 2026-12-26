@@ -242,5 +242,24 @@
     "back_to_request": "View details",
     "current_machine": "Current machine on this shift",
     "no_shift_assigned": "Not assigned to this shift yet."
+  },
+  "voice": {
+    "speak_button": "Speak (up to 30s)",
+    "stop_recording": "Stop recording",
+    "recording_seconds": "Recording ({seconds}s / 30s)...",
+    "processing": "Understanding your message...",
+    "heard_label": "What we heard",
+    "understood_label": "Please check before sending",
+    "readback_with_reason": "You cannot come for the {shift} shift on {date} because of {reason}. Please confirm to send.",
+    "readback_no_reason": "You cannot come for the {shift} shift on {date}. Please confirm to send.",
+    "readback_unclear": "Please pick the date and shift below before sending.",
+    "confirm_and_send": "Confirm and send",
+    "use_form_instead": "Type or pick instead",
+    "hear_request": "Hear in my language",
+    "audio_unavailable": "Voice could not load. Please use the buttons below.",
+    "mic_unavailable": "Microphone is not available. Please use the form below.",
+    "translate_button": "Translate transcript",
+    "translating": "Translating...",
+    "play_readback": "Play read-back"
   }
 }
