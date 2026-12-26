@@ -1,0 +1,55 @@
+{
+  "app_name": "Shift Fixer",
+  "machines": {
+    "carding_1": "Carding 1",
+    "ring_frame_1": "Ring Frame 1",
+    "winding_1": "Winding 1",
+    "loom_1": "Loom 1"
+  },
+  "shifts": {
+    "morning": "Morning",
+    "afternoon": "Afternoon",
+    "night": "Night"
+  },
+  "absence_statuses": {
+    "reported": "Reported",
+    "needs_clarification": "Needs clarification",
+    "planning": "Planning",
+    "asking": "Asking workers",
+    "awaiting_approval": "Awaiting approval",
+    "confirmed": "Confirmed",
+    "unfilled": "Unfilled",
+    "cancelled": "Cancelled"
+  },
+  "cover_statuses": {
+    "pending": "Pending reply",
+    "accepted": "Accepted",
+    "declined": "Declined",
+    "expired": "Timed out",
+    "cancelled": "Cancelled"
+  },
+  "cancellation_reasons": {
+    "partner_declined": "Another worker in this swap declined. Your shift has not changed.",
+    "partner_expired": "Another worker in this swap did not reply in time. Your shift has not changed.",
+    "superseded": "This request was replaced by a new plan. Your shift has not changed.",
+    "absence_cancelled": "The absence was cancelled. Your shift has not changed."
+  },
+  "rejection_reasons": {
+    "inactive": "Worker is inactive.",
+    "missing_skill": "Not trained on {machine}.",
+    "is_absent_worker": "This is the absent worker.",
+    "absent": "Marked absent for this shift.",
+    "already_declined": "Already declined this absence.",
+    "already_timed_out": "Timed out on an earlier request for this absence.",
+    "overlapping_shift": "Already assigned to an overlapping shift ({shift} on {date}).",
+    "insufficient_rest_before": "Only {hours}h rest after prior shift (needs {required}h).",
+    "insufficient_rest_after": "Only {hours}h rest before next shift (needs {required}h).",
+    "max_weekly_hours": "Would reach {hours}h in a 7-day window (max {limit}h).",
+    "leaves_machine_understaffed": "Moving off {machine} leaves it understaffed with no eligible replacement.",
+    "already_on_target_machine": "Already assigned to {machine} on this shift."
+  },
+  "labels": {
+    "confirmed_on_supervisor_device": "Confirmed on supervisor device",
+    "no_valid_cover": "No valid cover"
+  }
+}

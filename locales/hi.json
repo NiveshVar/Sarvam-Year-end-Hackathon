@@ -1,0 +1,55 @@
+{
+  "app_name": "शिफ्ट फिक्सर",
+  "machines": {
+    "carding_1": "कार्डिंग 1",
+    "ring_frame_1": "रिंग फ्रेम 1",
+    "winding_1": "वाइंडिंग 1",
+    "loom_1": "लूम 1"
+  },
+  "shifts": {
+    "morning": "सुबह",
+    "afternoon": "दोपहर",
+    "night": "रात"
+  },
+  "absence_statuses": {
+    "reported": "दर्ज की गई",
+    "needs_clarification": "स्पष्टीकरण आवश्यक",
+    "planning": "योजना बन रही है",
+    "asking": "कर्मचारियों से पूछा जा रहा है",
+    "awaiting_approval": "स्वीकृति की प्रतीक्षा",
+    "confirmed": "पक्का हो गया",
+    "unfilled": "खाली रहा",
+    "cancelled": "रद्द"
+  },
+  "cover_statuses": {
+    "pending": "जवाब की प्रतीक्षा",
+    "accepted": "स्वीकार किया",
+    "declined": "मना किया",
+    "expired": "समय समाप्त",
+    "cancelled": "रद्द"
+  },
+  "cancellation_reasons": {
+    "partner_declined": "इस अदला-बदली में दूसरे कर्मचारी ने मना कर दिया। आपकी शिफ्ट नहीं बदली है।",
+    "partner_expired": "इस अदला-बदली में दूसरे कर्मचारी का जवाब समय पर नहीं मिला। आपकी शिफ्ट नहीं बदली है।",
+    "superseded": "यह अनुरोध नई योजना से बदल दिया गया है। आपकी शिफ्ट नहीं बदली है।",
+    "absence_cancelled": "छुट्टी रद्द कर दी गई है। आपकी शिफ्ट नहीं बदली है।"
+  },
+  "rejection_reasons": {
+    "inactive": "कर्मचारी सक्रिय नहीं है।",
+    "missing_skill": "{machine} का प्रशिक्षण नहीं है।",
+    "is_absent_worker": "यही अनुपस्थित कर्मचारी है।",
+    "absent": "इस शिफ्ट के लिए छुट्टी दर्ज है।",
+    "already_declined": "इस छुट्टी के लिए पहले ही मना कर चुके हैं।",
+    "already_timed_out": "इस छुट्टी के पिछले अनुरोध का समय समाप्त हो गया था।",
+    "overlapping_shift": "पहले से अन्य शिफ्ट में हैं ({date}, {shift})।",
+    "insufficient_rest_before": "पिछली शिफ्ट के बाद केवल {hours} घंटे आराम ({required} घंटे चाहिए)।",
+    "insufficient_rest_after": "अगली शिफ्ट से पहले केवल {hours} घंटे आराम ({required} घंटे चाहिए)।",
+    "max_weekly_hours": "7 दिनों में {hours} घंटे हो जाएंगे (अधिकतम {limit} घंटे)।",
+    "leaves_machine_understaffed": "{machine} से हटने पर कोई योग्य विकल्प नहीं बचेगा।",
+    "already_on_target_machine": "इस शिफ्ट में पहले से {machine} पर हैं।"
+  },
+  "labels": {
+    "confirmed_on_supervisor_device": "सुपरवाइजर के डिवाइस पर पुष्टि की गई",
+    "no_valid_cover": "कोई योग्य विकल्प नहीं"
+  }
+}
